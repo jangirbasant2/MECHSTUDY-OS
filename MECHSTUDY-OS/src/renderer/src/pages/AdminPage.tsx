@@ -25,20 +25,30 @@ export function AdminPage() {
   const [generatingKeys, setGeneratingKeys] = React.useState(false);
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
+  // Security Hardening & Password Management
+  const [defaultPasswordActive, setDefaultPasswordActive] = React.useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = React.useState(false);
+  const [oldPassword, setOldPassword] = React.useState('');
+  const [newPassword, setNewPassword] = React.useState('');
+  const [confirmPassword, setConfirmPassword] = React.useState('');
+  const [savingPassword, setSavingPassword] = React.useState(false);
+
   const isAdmin = currentUser?.role === 'admin';
 
   const loadData = React.useCallback(async () => {
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const [s, u, k] = await Promise.all([
+      const [s, u, k, isDefault] = await Promise.all([
         api.admin.getStats(),
         api.admin.listUsers(),
         api.admin.listLicenseKeys(),
+        api.auth.isDefaultAdminPasswordActive().catch(() => false),
       ]);
       setStats(s);
       setUsers(u);
       setKeys(k);
+      setDefaultPasswordActive(Boolean(isDefault));
     } catch (err: any) {
       toast(err?.message || 'Failed to load administrator data.', 'error');
     } finally {
@@ -140,6 +150,37 @@ export function AdminPage() {
     toast(`Copied ${code} to clipboard!`, 'info');
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oldPassword || !newPassword) {
+      toast('Please enter both your current and new password.', 'error');
+      return;
+    }
+    if (newPassword.length < 8) {
+      toast('New password must be at least 8 characters long.', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast('New passwords do not match.', 'error');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await api.auth.changePassword(oldPassword, newPassword);
+      toast('Password updated successfully! Default password risk resolved.', 'success');
+      setChangePasswordOpen(false);
+      setOldPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setDefaultPasswordActive(false);
+    } catch (err: any) {
+      toast(err?.message || 'Failed to update password.', 'error');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
   const filteredUsers = users.filter(u => {
     const matchesQuery = !searchQuery.trim() ||
       u.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -171,6 +212,13 @@ export function AdminPage() {
         </div>
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setChangePasswordOpen(true)}
+            className="btn btn-secondary text-xs flex items-center gap-1.5"
+            title="Change administrator password"
+          >
+            <Lock size={13} /> Change Password
+          </button>
+          <button
             onClick={loadData}
             disabled={loading}
             className="btn btn-secondary text-xs flex items-center gap-1.5"
@@ -180,6 +228,31 @@ export function AdminPage() {
           </button>
         </div>
       </div>
+
+      {/* Security Hardening Warning Banner */}
+      {defaultPasswordActive && (
+        <div className="rounded-xl border p-4 bg-rose-500/10 border-rose-500/30 text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-rose-500/20 text-rose-400 shrink-0 mt-0.5">
+              <AlertTriangle size={18} />
+            </div>
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sm text-rose-300">
+                Security Advisory: Default Administrator Password Active (OWASP A07 Risk)
+              </div>
+              <p className="text-xs text-rose-200/80 leading-relaxed">
+                The lead administrator account is currently using the factory default credentials (<code>admin123</code>). To protect your workspace, student database, and one-time payment license keys, please update your master password immediately.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setChangePasswordOpen(true)}
+            className="btn btn-primary text-xs shrink-0 self-start sm:self-auto bg-rose-600 hover:bg-rose-500 border-none text-white font-semibold px-3 py-1.5"
+          >
+            Update Master Password
+          </button>
+        </div>
+      )}
 
       {/* Analytics KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -487,6 +560,98 @@ export function AdminPage() {
           </div>
         </div>
       </div>
+
+      {/* Change Password Modal */}
+      {changePasswordOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-xl" style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                  <Lock size={16} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-[var(--color-text)]">Update Master Password</h3>
+                  <p className="text-[11px] text-[var(--color-muted)]">Harden your administrator credentials with a strong password.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePasswordOpen(false)}
+                className="text-[var(--color-muted)] hover:text-[var(--color-text)] text-xs p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--color-muted)] mb-1">
+                  Current Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={oldPassword}
+                  onChange={e => setOldPassword(e.target.value)}
+                  placeholder="Enter current password (e.g. admin123)"
+                  className="w-full rounded-lg border px-3 py-2 text-xs"
+                  style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--color-muted)] mb-1">
+                  New Secure Password (min 8 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={e => setNewPassword(e.target.value)}
+                  placeholder="Enter strong new password"
+                  className="w-full rounded-lg border px-3 py-2 text-xs"
+                  style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--color-muted)] mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="w-full rounded-lg border px-3 py-2 text-xs"
+                  style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordOpen(false)}
+                  className="btn btn-secondary text-xs px-4"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="btn btn-primary text-xs px-4"
+                >
+                  {savingPassword ? 'Updating…' : 'Save Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ import { initLogging } from './logger';
 import { seedSyllabus } from './services/seed';
 import { buildMappings } from './services/mapping';
 import { registerIpc, setMainWindow, defaultProjectRoot } from './ipc';
+import { checkDocumentLock } from './services/library';
 import { destroyOcrWindow } from './services/ocrRender';
 import { cleanupExpiredScreenshots } from './services/ai/temporaryScreenshots';
 import { startReminderScheduler, stopReminderScheduler } from './services/reminder';
@@ -277,11 +278,17 @@ function registerPdfProtocol(): void {
       const id = Number(url.pathname.replace(/^\//, '').split('/')[0]);
       if (!Number.isFinite(id) || id <= 0) return new Response('Bad request', { status: 400 });
 
-      const row = getDb().prepare('SELECT path FROM documents WHERE id = ?').get(id) as
-        | { path: string }
+      const row = getDb().prepare('SELECT * FROM documents WHERE id = ?').get(id) as
+        | any
         | undefined;
       if (!row) return new Response('Document not found', { status: 404 });
       if (!existsSync(row.path)) return new Response('File missing on disk', { status: 410 });
+
+      // Enforce paywall / lifetime notes pass lock
+      const lock = checkDocumentLock(row);
+      if (lock.isLocked) {
+        return new Response('Access Denied: Lifetime Notes Pass required to view this handwritten note.', { status: 403 });
+      }
 
       // net.fetch handles Range requests and streams the file efficiently.
       return await net.fetch(pathToFileURL(row.path).toString());

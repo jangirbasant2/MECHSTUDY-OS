@@ -381,6 +381,8 @@ const api: MechStudyApi = {
     login: (credentials: any) => invoke('auth:login', credentials),
     register: (payload: any) => invoke('auth:register', payload),
     logout: () => invoke('auth:logout'),
+    changePassword: (oldPassword: string, newPassword: string) => invoke('auth:changePassword', { oldPassword, newPassword }),
+    isDefaultAdminPasswordActive: () => invoke('auth:isDefaultAdminPasswordActive'),
     redeemLicense: (keyCode: string) => invoke('auth:redeemLicense', { keyCode }),
   },
   admin: {

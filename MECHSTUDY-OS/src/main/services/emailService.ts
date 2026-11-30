@@ -1,10 +1,12 @@
 import nodemailer from 'nodemailer';
 import { all, get, getSetting, setSetting } from '../db';
+import { secureEncrypt, secureDecrypt } from './ai/settings';
 import type { EmailSettings, TodayPlanEmailContent } from '../../shared/types';
 
 export { EmailSettings, TodayPlanEmailContent };
 
 export function getEmailSettings(): EmailSettings {
+  const rawPass = getSetting('email.smtpPass', '');
   return {
     enabled: getSetting('email.enabled', 'false') === 'true',
     recipientEmail: getSetting('email.recipientEmail', ''),
@@ -14,7 +16,7 @@ export function getEmailSettings(): EmailSettings {
     smtpPort: Number(getSetting('email.smtpPort', '465')),
     smtpSecure: getSetting('email.smtpSecure', 'true') === 'true',
     smtpUser: getSetting('email.smtpUser', ''),
-    smtpPass: getSetting('email.smtpPass', ''),
+    smtpPass: secureDecrypt(rawPass),
     lastSentDate: getSetting('email.lastSentDate', ''),
   };
 }
@@ -28,7 +30,10 @@ export function updateEmailSettings(patch: Partial<EmailSettings>): EmailSetting
   if (patch.smtpPort !== undefined) setSetting('email.smtpPort', String(patch.smtpPort));
   if (patch.smtpSecure !== undefined) setSetting('email.smtpSecure', patch.smtpSecure ? 'true' : 'false');
   if (patch.smtpUser !== undefined) setSetting('email.smtpUser', patch.smtpUser.trim());
-  if (patch.smtpPass !== undefined) setSetting('email.smtpPass', patch.smtpPass.trim());
+  if (patch.smtpPass !== undefined) {
+    const trimmed = patch.smtpPass.trim();
+    setSetting('email.smtpPass', trimmed ? secureEncrypt(trimmed) : '');
+  }
   return getEmailSettings();
 }
 

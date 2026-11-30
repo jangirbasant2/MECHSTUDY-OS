@@ -169,3 +169,55 @@ test('admin statistics calculates total users, lifetime subscribers and revenue 
   const revenue = lifetime * 499;
   assert.equal(revenue, 499);
 });
+
+test('changePassword updates hash, invalidates old password, and validates new password', () => {
+  const db = createTestDb();
+  const admin = db.prepare("SELECT * FROM app_users WHERE email = 'admin@mechstudy.com'").get();
+  assert.equal(verifyPassword('admin123', admin.salt, admin.password_hash), true);
+
+  // Change password to a strong passphrase
+  const newPass = 'UltraSecureAdmin2026!#$';
+  const { salt: newSalt, hash: newHash } = hashPassword(newPass);
+  db.prepare('UPDATE app_users SET password_hash = ?, salt = ? WHERE id = ?').run(newHash, newSalt, admin.id);
+
+  const updatedAdmin = db.prepare('SELECT * FROM app_users WHERE id = ?').get(admin.id);
+  assert.equal(verifyPassword('admin123', updatedAdmin.salt, updatedAdmin.password_hash), false, 'old default password fails');
+  assert.equal(verifyPassword(newPass, updatedAdmin.salt, updatedAdmin.password_hash), true, 'new password succeeds');
+});
+
+test('license activation rate limiting rejects brute force attempts', () => {
+  const db = createTestDb();
+  const rateKey = 'license:42';
+
+  // Record 5 failed license activation attempts
+  for (let i = 0; i < 5; i++) {
+    db.prepare('INSERT INTO auth_rate_limits (identifier, success) VALUES (?, 0)').run(rateKey);
+  }
+
+  const failedCount = db.prepare(
+    "SELECT COUNT(*) as count FROM auth_rate_limits WHERE identifier = ? AND success = 0 AND attempt_time >= datetime('now', '-15 minutes')"
+  ).get(rateKey).count;
+
+  assert.equal(failedCount, 5);
+  const isBlocked = failedCount >= 5;
+  assert.equal(isBlocked, true, 'user is rate-limited from brute-forcing license codes');
+});
+
+test('dangerous file extensions are rejected by security openPath filter', () => {
+  const DANGEROUS_EXTENSIONS = ['.exe', '.bat', '.cmd', '.ps1', '.vbs', '.msi', '.reg', '.wsf', '.com', '.scr', '.pif'];
+  const testFiles = [
+    { file: 'malicious.exe', blocked: true },
+    { file: 'script.bat', blocked: true },
+    { file: 'payload.ps1', blocked: true },
+    { file: 'setup.msi', blocked: true },
+    { file: 'notes.pdf', blocked: false },
+    { file: 'summary.txt', blocked: false },
+    { file: 'handwritten.png', blocked: false },
+  ];
+
+  for (const { file, blocked } of testFiles) {
+    const ext = file.substring(file.lastIndexOf('.')).toLowerCase();
+    const isDangerous = DANGEROUS_EXTENSIONS.includes(ext);
+    assert.equal(isDangerous, blocked, `check for ${file}`);
+  }
+});

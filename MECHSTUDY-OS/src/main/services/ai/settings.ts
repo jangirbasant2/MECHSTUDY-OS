@@ -55,7 +55,7 @@ function deobfuscateKey(val: string): string {
   return val;
 }
 
-function secureDecrypt(val: string): string {
+export function secureDecrypt(val: string): string {
   if (!val) return '';
   if (val.startsWith('enc:')) {
     if (isKeyringAvailable()) {
@@ -75,7 +75,7 @@ function secureDecrypt(val: string): string {
   return val;
 }
 
-function secureEncrypt(key: string): string {
+export function secureEncrypt(key: string): string {
   if (!key) return '';
   if (isKeyringAvailable()) {
     try {

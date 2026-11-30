@@ -443,6 +443,8 @@ export interface MechStudyApi {
     login(credentials: { email: string; password: string }): Promise<{ session: AuthSession }>;
     register(payload: { email: string; username: string; password: string }): Promise<{ session: AuthSession }>;
     logout(): Promise<boolean>;
+    changePassword(oldPassword: string, newPassword: string): Promise<boolean>;
+    isDefaultAdminPasswordActive(): Promise<boolean>;
     redeemLicense(keyCode: string): Promise<{ success: boolean; user: AppUser; message: string }>;
   };
   admin: {

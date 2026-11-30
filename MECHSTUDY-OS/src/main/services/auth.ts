@@ -229,19 +229,63 @@ export function requireAdmin(token?: string): AppUser {
   return session.user;
 }
 
+export function changePassword(userId: number, oldPassword: string, newPassword: string): boolean {
+  if (!oldPassword || !newPassword) {
+    throw new Error('Both current and new passwords are required.');
+  }
+  if (newPassword.length < 8) {
+    throw new Error('New password must be at least 8 characters long.');
+  }
+
+  const userRow = get<any>('SELECT * FROM app_users WHERE id = ?', userId);
+  if (!userRow) throw new Error('User not found.');
+
+  const isOldValid = verifyPassword(oldPassword, userRow.salt, userRow.password_hash);
+  if (!isOldValid) {
+    throw new Error('Current password is incorrect.');
+  }
+
+  const { salt, hash } = hashPassword(newPassword);
+  run('UPDATE app_users SET password_hash = ?, salt = ? WHERE id = ?', hash, salt, userId);
+  return true;
+}
+
+export function isDefaultAdminPasswordActive(): boolean {
+  try {
+    const admin = get<any>("SELECT * FROM app_users WHERE email = 'admin@mechstudy.com'");
+    if (!admin) return false;
+    return verifyPassword('admin123', admin.salt, admin.password_hash);
+  } catch {
+    return false;
+  }
+}
+
 export function redeemLicenseKey(userId: number, keyCode: string): { success: boolean; user: AppUser; message: string } {
   const cleanCode = (keyCode || '').trim().toUpperCase();
   if (!cleanCode) {
     throw new Error('Please enter a valid license activation key.');
   }
 
+  // Rate limiting defense against key brute-forcing
+  const rateKey = `license:${userId}`;
+  const rateCheck = checkRateLimit(rateKey);
+  if (!rateCheck.allowed) {
+    throw new Error(
+      `Too many failed license activation attempts. Please wait ${Math.ceil(rateCheck.retryAfterSeconds / 60)} minutes.`
+    );
+  }
+
   const keyRow = get<any>('SELECT * FROM license_keys WHERE key_code = ?', cleanCode);
   if (!keyRow) {
+    recordAuthAttempt(rateKey, false);
     throw new Error('Invalid license key. Please check the code and try again.');
   }
   if (keyRow.is_redeemed) {
+    recordAuthAttempt(rateKey, false);
     throw new Error('This license key has already been redeemed.');
   }
+
+  recordAuthAttempt(rateKey, true);
 
   tx(() => {
     run(`

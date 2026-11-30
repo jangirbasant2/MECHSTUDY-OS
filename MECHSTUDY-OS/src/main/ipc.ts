@@ -1,6 +1,6 @@
 import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, extname } from 'node:path';
 
 import {
   all, get, run, getAllSettings, getSetting, setSetting, initDb, closeDb,
@@ -10,6 +10,7 @@ import { buildMappings, mappingSummary, mappingsForRtuTopic, mappingsForGateTopi
 import {
   scanFolder, importFiles, listDocuments, getDocument, setStarred, setDocumentSubject,
   saveReadingPosition, refreshAvailability, relinkDocument, libraryStats, findDuplicates,
+  checkDocumentLock,
 } from './services/library';
 import {
   listVersions, listSubjects, syllabusTree, topicDetail, progressSummary,
@@ -57,6 +58,7 @@ import {
 import { testGeminiApiKey, getEffectiveApiKey } from './services/ai/gemini';
 import {
   registerUser, loginUser, getCurrentSession, logout, redeemLicenseKey,
+  changePassword, isDefaultAdminPasswordActive,
   getAdminStats, listUsersForAdmin, updateUserRole, updateUserLicense,
   generateLicenseKeys, listLicenseKeys, revokeUserLicense,
 } from './services/auth';
@@ -186,6 +188,11 @@ export function registerIpc(): void {
 
   handle('app:openPath', ({ path }) => {
     if (typeof path !== 'string' || !existsSync(path)) throw new Error('Path does not exist');
+    const ext = extname(path).toLowerCase();
+    const DANGEROUS_EXTENSIONS = ['.exe', '.bat', '.cmd', '.ps1', '.vbs', '.msi', '.reg', '.wsf', '.com', '.scr', '.pif'];
+    if (DANGEROUS_EXTENSIONS.includes(ext)) {
+      throw new Error(`Security Exception: Opening executable files (${ext}) is prohibited.`);
+    }
     shell.openPath(path);
     return true;
   });
@@ -493,8 +500,12 @@ export function registerIpc(): void {
     return inspectPdf(path);
   });
   handle('pdf:pages', async ({ documentId, pages }) => {
-    const doc = get<{ path: string }>('SELECT path FROM documents WHERE id = ?', Number(documentId));
+    const doc = get<any>('SELECT * FROM documents WHERE id = ?', Number(documentId));
     if (!doc) throw new Error('Document not found');
+    const lock = checkDocumentLock(doc);
+    if (lock.isLocked) {
+      throw new Error('Access Denied: Lifetime Notes Pass required to extract pages from this handwritten note.');
+    }
     if (!existsSync(doc.path)) throw new Error('PDF file is missing on disk');
     return extractPages(doc.path, pages === 'all' ? 'all' : (pages ?? []).map(Number));
   });
@@ -931,6 +942,12 @@ export function registerIpc(): void {
   handle('auth:login', ({ email, password }) => loginUser(email, password));
   handle('auth:getSession', () => getCurrentSession());
   handle('auth:logout', () => logout());
+  handle('auth:changePassword', ({ oldPassword, newPassword }) => {
+    const session = getCurrentSession();
+    if (!session) throw new Error('Please sign in to change your password.');
+    return changePassword(session.user.id, oldPassword, newPassword);
+  });
+  handle('auth:isDefaultAdminPasswordActive', () => isDefaultAdminPasswordActive());
   handle('auth:redeemLicense', ({ keyCode }) => {
     const session = getCurrentSession();
     if (!session) throw new Error('Please sign in to activate your license key.');
