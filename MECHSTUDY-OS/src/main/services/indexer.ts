@@ -1,6 +1,7 @@
 import { all, get, run } from '../db';
 import { extractPages, inspectPdf } from './pdf';
 import { indexPageText } from './search';
+import { checkDocumentLock } from './library';
 
 /**
  * Text-layer indexing.
@@ -89,6 +90,13 @@ export async function indexAllTextLayers(
 
 /** Search stored page text (both text layer and scanned OCR text) inside one document. */
 export function searchInDocument(documentId: number, query: string, limit = 200) {
+  const doc = get<any>('SELECT * FROM documents WHERE id = ?', documentId);
+  if (!doc) return [];
+  const lock = checkDocumentLock(doc);
+  if (lock.isLocked) {
+    throw new Error('Access Denied: Lifetime Notes Pass required to search inside this handwritten note.');
+  }
+
   const q = query.trim();
   if (!q) return [];
   const like = `%${q}%`;

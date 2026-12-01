@@ -2,6 +2,7 @@ import { all, get } from '../../db';
 import { indexTextLayer } from '../indexer';
 import { createJob, runJob, ocrStatus } from '../ocr';
 import { extractSubstantiveTerms } from './rag';
+import { checkDocumentLock } from '../library';
 import type {
   AttachedDocumentSummary,
   DocumentProcessingProgress,
@@ -164,8 +165,9 @@ export async function processDocument(
 }
 
 export function analyzeDocumentForTopic(documentId: number, topicQuery: string): DocumentTopicAnalysis {
-  const doc = get<any>('SELECT id, filename, page_count, has_text_layer FROM documents WHERE id = ?', documentId);
+  const doc = get<any>('SELECT id, filename, material_type, page_count, has_text_layer FROM documents WHERE id = ?', documentId);
   if (!doc) throw new Error(`Document #${documentId} not found`);
+  const lock = checkDocumentLock(doc);
 
   const terms = extractSubstantiveTerms(topicQuery);
   let pageMatches: Array<{ page: number; snippet: string; score: number }> = [];
@@ -281,7 +283,9 @@ export function analyzeDocumentForTopic(documentId: number, topicQuery: string):
   const estimatedPages = (pageStart && pageEnd) ? Math.max(1, (pageEnd - pageStart) + 1) : pages.length;
 
   // Keep top 10 relevant page matches to prevent bloating prompt and responses
-  const topPageMatches = pageMatches.slice(0, 10);
+  const topPageMatches = pageMatches.slice(0, 10).map(m =>
+    lock.isLocked ? { ...m, snippet: '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]' } : m
+  );
 
   // Build a smart content summary
   let contentSummary = '';

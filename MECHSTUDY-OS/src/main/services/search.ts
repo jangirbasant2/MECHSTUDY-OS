@@ -1,4 +1,5 @@
 import { all, run } from '../db';
+import { checkDocumentLock } from './library';
 import type { SearchHit } from '../../shared/types';
 
 function ftsQuery(raw: string): string | null {
@@ -123,13 +124,15 @@ export function search(q: string, limit = 40): SearchHit[] {
       const rows = all<any>(`
         SELECT f.document_id, f.page, f.source,
                snippet(fts_pages, 0, '[', ']', '…', 14) AS snip,
-               d.filename
+               d.filename, d.material_type
         FROM fts_pages f JOIN documents d ON d.id = f.document_id
         WHERE fts_pages MATCH ? ORDER BY rank LIMIT ?`, fq, limit);
       for (const r of rows) {
+        const lock = checkDocumentLock(r);
         hits.push({
           kind: 'page', title: r.filename, subtitle: `Page ${r.page}`,
-          snippet: r.snip, documentId: r.document_id, page: r.page,
+          snippet: lock.isLocked ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]' : r.snip,
+          documentId: r.document_id, page: r.page,
           source: r.source === 'ocr' ? 'OCR text' : 'PDF text layer',
           score: 1.0,
         });
@@ -229,17 +232,18 @@ export function search(q: string, limit = 40): SearchHit[] {
             const semPages = all<any>(`
               SELECT f.document_id, f.page, f.source,
                      snippet(fts_pages, 0, '[', ']', '…', 14) AS snip,
-                     d.filename
+                     d.filename, d.material_type
               FROM fts_pages f JOIN documents d ON d.id = f.document_id
               WHERE fts_pages MATCH ?
               ORDER BY rank LIMIT 5`, termFq);
             for (const r of semPages) {
               if (!hits.some(h => h.documentId === r.document_id && h.page === r.page)) {
+                const lock = checkDocumentLock(r);
                 hits.push({
                   kind: 'page',
                   title: r.filename,
                   subtitle: `Page ${r.page} · ${concept.label}`,
-                  snippet: r.snip,
+                  snippet: lock.isLocked ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]' : r.snip,
                   documentId: r.document_id,
                   page: r.page,
                   source: r.source === 'ocr' ? 'OCR text' : 'PDF text layer',

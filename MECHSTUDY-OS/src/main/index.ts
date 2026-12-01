@@ -181,7 +181,7 @@ function buildMenu(): void {
         },
         { type: 'separator' },
         { role: 'reload' },
-        { role: 'toggleDevTools' },
+        ...(!app.isPackaged ? [{ role: 'toggleDevTools' as const }] : []),
         { type: 'separator' },
         { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
         { type: 'separator' },
@@ -330,6 +330,26 @@ app.whenReady().then(() => {
     registerIpc();
     buildMenu();
     createWindow();
+
+    // Centralized security handlers for all WebContents (main window, OCR renders, popups)
+    app.on('web-contents-created', (_event, contents) => {
+      contents.on('will-attach-webview', (waEvent) => {
+        waEvent.preventDefault();
+      });
+      contents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:/i.test(url)) shell.openExternal(url);
+        return { action: 'deny' };
+      });
+      contents.on('will-navigate', (navEvent, url) => {
+        const devUrl = process.env.ELECTRON_RENDERER_URL;
+        const isDev = !!devUrl && url.startsWith(devUrl);
+        if (!isDev && !url.startsWith('file://')) {
+          navEvent.preventDefault();
+          if (/^https?:/i.test(url)) shell.openExternal(url);
+        }
+      });
+    });
+
     cleanupExpiredScreenshots();
     startReminderScheduler(() => mainWindow);
     // Defer background extraction of selectable text so UI starts instantaneously

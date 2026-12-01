@@ -248,7 +248,7 @@ export function NotesPage() {
                       </button>
                     </div>
                     <div className="markdown mt-2 line-clamp-[12] text-[11.5px] leading-relaxed">
-                      <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                      <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
                         {e.body_md || '_(empty)_'}
                       </ReactMarkdown>
                     </div>
@@ -630,7 +630,7 @@ function NotebookEditor({
               className="markdown min-h-[220px] rounded-lg px-3 py-2 text-[12.5px] leading-relaxed"
               style={{ background: 'var(--color-panel2)', border: '1px solid var(--color-border)' }}
             >
-              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
                 {body || '_(nothing to preview)_'}
               </ReactMarkdown>
             </div>

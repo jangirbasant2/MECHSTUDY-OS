@@ -1296,7 +1296,7 @@ export function GateCbtEngine() {
                             <span>Rigorous Mathematical Solution</span>
                           </div>
                           <div className="prose prose-invert prose-xs max-w-none text-xs leading-relaxed">
-                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
                               {coachingData.stepByStepSolution}
                             </ReactMarkdown>
                           </div>
@@ -1309,7 +1309,7 @@ export function GateCbtEngine() {
                             <span>⚡ 45-Second Speed Trick / Exam Shortcut</span>
                           </div>
                           <div className="prose prose-invert prose-xs max-w-none text-xs text-emerald-200 leading-relaxed">
-                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
                               {coachingData.shortcutOrSpeedTrick}
                             </ReactMarkdown>
                           </div>

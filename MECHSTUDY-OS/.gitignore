@@ -57,8 +57,18 @@ coverage/
 src/renderer/public/pdfjs/
 
 # ------------------------------------------------------------------------------
-# 6. Local Logs & Snapshots
+# 6. Secrets, Environment Files & Local Logs (Never Commit Credentials)
 # ------------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
+*secret*.json
 *.log
 dev.log
 preview.log

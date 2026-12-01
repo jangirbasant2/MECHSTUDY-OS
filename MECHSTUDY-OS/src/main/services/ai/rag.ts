@@ -1,5 +1,6 @@
 import { all, get } from '../../db';
 import { search } from '../search';
+import { checkDocumentLock } from '../library';
 import type { AiCitation } from '../../../shared/types';
 
 export interface RagResult {
@@ -91,22 +92,33 @@ export async function retrieveRagContext(
 
   if (targetPage !== null && attachedDocIds && attachedDocIds.length > 0) {
     for (const docId of attachedDocIds) {
-      const pageData = get<{ text: string; filename: string; source: string }>(`
-        SELECT dp.text, dp.source, d.filename
+      const pageData = get<{ text: string; filename: string; source: string; material_type?: string }>(`
+        SELECT dp.text, dp.source, d.filename, d.material_type
         FROM document_pages dp
         JOIN documents d ON d.id = dp.document_id
         WHERE dp.document_id = ? AND dp.page = ?
       `, docId, targetPage);
 
       if (pageData && pageData.text.trim()) {
-        const snippet = pageData.text.slice(0, 1000).trim();
-        citations.push({
-          documentId: docId,
-          filename: pageData.filename,
-          page: targetPage,
-          snippet: snippet.slice(0, 200) + '…',
-        });
-        contextParts.push(`### Source: [${pageData.filename}] Page ${targetPage} (Direct Page Retrieval - ${pageData.source})\n"""\n${snippet}\n"""`);
+        const lock = checkDocumentLock(pageData);
+        if (lock.isLocked) {
+          citations.push({
+            documentId: docId,
+            filename: pageData.filename,
+            page: targetPage,
+            snippet: '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]',
+          });
+          contextParts.push(`### Source: [${pageData.filename}] Page ${targetPage} (Locked Handwritten Note)\n"""\n[Note: Content locked — Lifetime Notes Pass required to access handwritten notes excerpt.]\n"""`);
+        } else {
+          const snippet = pageData.text.slice(0, 1000).trim();
+          citations.push({
+            documentId: docId,
+            filename: pageData.filename,
+            page: targetPage,
+            snippet: snippet.slice(0, 200) + '…',
+          });
+          contextParts.push(`### Source: [${pageData.filename}] Page ${targetPage} (Direct Page Retrieval - ${pageData.source})\n"""\n${snippet}\n"""`);
+        }
       }
     }
   }
@@ -124,7 +136,7 @@ export async function retrieveRagContext(
         let attachedHits = all<any>(`
           SELECT f.document_id, f.page, f.source,
                  snippet(fts_pages, 0, '【', '】', '…', 14) AS snip,
-                 d.filename, dp.text, bm25(fts_pages) as rank
+                 d.filename, d.material_type, dp.text, bm25(fts_pages) as rank
           FROM fts_pages f
           JOIN documents d ON d.id = f.document_id
           JOIN document_pages dp ON dp.document_id = f.document_id AND dp.page = f.page
@@ -139,7 +151,7 @@ export async function retrieveRagContext(
           attachedHits = all<any>(`
             SELECT f.document_id, f.page, f.source,
                    snippet(fts_pages, 0, '【', '】', '…', 14) AS snip,
-                   d.filename, dp.text, bm25(fts_pages) as rank
+                   d.filename, d.material_type, dp.text, bm25(fts_pages) as rank
             FROM fts_pages f
             JOIN documents d ON d.id = f.document_id
             JOIN document_pages dp ON dp.document_id = f.document_id AND dp.page = f.page
@@ -151,40 +163,56 @@ export async function retrieveRagContext(
 
         for (const hit of attachedHits) {
           if (citations.some(c => c.documentId === hit.document_id && c.page === hit.page)) continue;
-          const snippet = (hit.text || hit.snip || '').slice(0, 1200).trim();
+          const lock = checkDocumentLock(hit);
+          const snippet = lock.isLocked
+            ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]'
+            : (hit.text || hit.snip || '').slice(0, 1200).trim();
           citations.push({
             documentId: hit.document_id,
             filename: hit.filename,
             page: hit.page,
             snippet: snippet.slice(0, 200) + '…',
           });
-          contextParts.push(`### Source: [${hit.filename}] Page ${hit.page} (Attached Study Material - ${hit.source})\n"""\n${snippet}\n"""`);
+          if (lock.isLocked) {
+            contextParts.push(`### Source: [${hit.filename}] Page ${hit.page} (Locked Handwritten Note)\n"""\n[Note: Topic matches page ${hit.page} in ${hit.filename}, but full handwritten excerpt is protected under Lifetime Notes Pass.]\n"""`);
+          } else {
+            contextParts.push(`### Source: [${hit.filename}] Page ${hit.page} (Attached Study Material - ${hit.source})\n"""\n${snippet}\n"""`);
+          }
 
           // If the hit has a TOC range like "Topic 26-44" or "26 - 44"
-          const rangeMatch = snippet.match(/(\d{1,3})\s*[-–to]+\s*(\d{1,3})/);
-          if (rangeMatch) {
-            const startP = parseInt(rangeMatch[1], 10);
-            if (startP > 0 && startP !== hit.page) {
-              const targetPages = all<any>(`
-                SELECT dp.page, dp.source, dp.text, d.filename
-                FROM document_pages dp
-                JOIN documents d ON d.id = dp.document_id
-                WHERE dp.document_id = ? AND dp.page >= ? AND dp.page <= ?
-                ORDER BY dp.page ASC
-                LIMIT 3
-              `, hit.document_id, startP, startP + 2);
+          if (!lock.isLocked) {
+            const rangeMatch = snippet.match(/(\d{1,3})\s*[-–to]+\s*(\d{1,3})/);
+            if (rangeMatch) {
+              const startP = parseInt(rangeMatch[1], 10);
+              if (startP > 0 && startP !== hit.page) {
+                const targetPages = all<any>(`
+                  SELECT dp.page, dp.source, dp.text, d.filename, d.material_type
+                  FROM document_pages dp
+                  JOIN documents d ON d.id = dp.document_id
+                  WHERE dp.document_id = ? AND dp.page >= ? AND dp.page <= ?
+                  ORDER BY dp.page ASC
+                  LIMIT 3
+                `, hit.document_id, startP, startP + 2);
 
-              for (const tp of targetPages) {
-                if (citations.some(c => c.documentId === hit.document_id && c.page === tp.page)) continue;
-                if (!tp.text?.trim()) continue;
-                const pSnippet = tp.text.slice(0, 1200).trim();
-                citations.push({
-                  documentId: hit.document_id,
-                  filename: tp.filename,
-                  page: tp.page,
-                  snippet: pSnippet.slice(0, 200) + '…',
-                });
-                contextParts.push(`### Source: [${tp.filename}] Page ${tp.page} (Grounded Topic Page)\n"""\n${pSnippet}\n"""`);
+                for (const tp of targetPages) {
+                  if (citations.some(c => c.documentId === hit.document_id && c.page === tp.page)) continue;
+                  if (!tp.text?.trim()) continue;
+                  const tpLock = checkDocumentLock(tp);
+                  const pSnippet = tpLock.isLocked
+                    ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]'
+                    : tp.text.slice(0, 1200).trim();
+                  citations.push({
+                    documentId: hit.document_id,
+                    filename: tp.filename,
+                    page: tp.page,
+                    snippet: pSnippet.slice(0, 200) + '…',
+                  });
+                  if (tpLock.isLocked) {
+                    contextParts.push(`### Source: [${tp.filename}] Page ${tp.page} (Locked Handwritten Note)\n"""\n[Note: Content locked — Lifetime Notes Pass required to access handwritten notes excerpt.]\n"""`);
+                  } else {
+                    contextParts.push(`### Source: [${tp.filename}] Page ${tp.page} (Grounded Topic Page)\n"""\n${pSnippet}\n"""`);
+                  }
+                }
               }
             }
           }
@@ -196,7 +224,7 @@ export async function retrieveRagContext(
     if (contextParts.length === 0) {
       for (const docId of attachedDocIds.slice(0, 2)) {
         const samplePages = all<any>(`
-          SELECT dp.page, dp.source, dp.text, d.filename
+          SELECT dp.page, dp.source, dp.text, d.filename, d.material_type
           FROM document_pages dp
           JOIN documents d ON d.id = dp.document_id
           WHERE dp.document_id = ? AND LENGTH(TRIM(dp.text)) > 50
@@ -206,14 +234,21 @@ export async function retrieveRagContext(
 
         for (const sp of samplePages) {
           if (citations.some(c => c.documentId === docId && c.page === sp.page)) continue;
-          const snippet = sp.text.slice(0, 800).trim();
+          const spLock = checkDocumentLock(sp);
+          const snippet = spLock.isLocked
+            ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]'
+            : sp.text.slice(0, 800).trim();
           citations.push({
             documentId: docId,
             filename: sp.filename,
             page: sp.page,
             snippet: snippet.slice(0, 200) + '…',
           });
-          contextParts.push(`### Source: [${sp.filename}] Page ${sp.page} (Attached Document Overview - ${sp.source})\n"""\n${snippet}\n"""`);
+          if (spLock.isLocked) {
+            contextParts.push(`### Source: [${sp.filename}] Page ${sp.page} (Locked Handwritten Note)\n"""\n[Note: Content locked — Lifetime Notes Pass required to access handwritten notes excerpt.]\n"""`);
+          } else {
+            contextParts.push(`### Source: [${sp.filename}] Page ${sp.page} (Attached Document Overview - ${sp.source})\n"""\n${snippet}\n"""`);
+          }
         }
       }
     }
@@ -230,15 +265,18 @@ export async function retrieveRagContext(
       if (!hit.documentId || !hit.page) continue;
       if (citations.some(c => c.documentId === hit.documentId && c.page === hit.page)) continue;
 
-      const pageData = get<{ text: string; filename: string; source: string }>(`
-        SELECT dp.text, dp.source, d.filename
+      const pageData = get<{ text: string; filename: string; source: string; material_type?: string }>(`
+        SELECT dp.text, dp.source, d.filename, d.material_type
         FROM document_pages dp
         JOIN documents d ON d.id = dp.document_id
         WHERE dp.document_id = ? AND dp.page = ?
       `, hit.documentId, hit.page);
 
+      const pageLock = checkDocumentLock(pageData || { filename: hit.title });
       const fullText = pageData?.text || hit.snippet || '';
-      const trimmedSnippet = fullText.slice(0, 800).trim();
+      const trimmedSnippet = pageLock.isLocked
+        ? '[🔒 Content locked — Lifetime Notes Pass required to view excerpt]'
+        : fullText.slice(0, 800).trim();
 
       citations.push({
         documentId: hit.documentId,
@@ -247,7 +285,11 @@ export async function retrieveRagContext(
         snippet: trimmedSnippet.slice(0, 200) + '…',
       });
 
-      contextParts.push(`### Source: [${hit.title || pageData?.filename}] Page ${hit.page} (${hit.source || 'Library'})\n"""\n${trimmedSnippet}\n"""`);
+      if (pageLock.isLocked) {
+        contextParts.push(`### Source: [${hit.title || pageData?.filename}] Page ${hit.page} (Locked Handwritten Note)\n"""\n[Note: Content locked — Lifetime Notes Pass required to access handwritten notes excerpt.]\n"""`);
+      } else {
+        contextParts.push(`### Source: [${hit.title || pageData?.filename}] Page ${hit.page} (${hit.source || 'Library'})\n"""\n${trimmedSnippet}\n"""`);
+      }
     }
 
     // Process personal note hits

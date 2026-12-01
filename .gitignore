@@ -86,8 +86,18 @@ MECHSTUDY-OS/src/renderer/public/pdfjs/
 MECHSTUDY-OS/data/index/
 
 # ------------------------------------------------------------------------------
-# 6. Local Logs
+# 6. Secrets, Environment Files & Local Logs (Never Commit Credentials)
 # ------------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
+*secret*.json
 *.log
 MECHSTUDY-OS/*.log
 MECHSTUDY-OS/dev.log

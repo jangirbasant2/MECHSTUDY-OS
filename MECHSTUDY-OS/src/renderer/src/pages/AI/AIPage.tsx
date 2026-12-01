@@ -791,7 +791,7 @@ export function AIPage() {
                         >
                           {/* Markdown rendering with LaTeX Math */}
                           <div className="markdown text-xs space-y-2">
-                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
                               {m.content}
                             </ReactMarkdown>
                           </div>
@@ -880,7 +880,7 @@ export function AIPage() {
                           style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}
                         >
                           <div className="markdown text-xs space-y-2">
-                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
                               {streamingContent}
                             </ReactMarkdown>
                           </div>

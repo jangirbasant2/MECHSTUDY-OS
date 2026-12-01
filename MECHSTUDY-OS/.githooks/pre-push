@@ -1,0 +1,3 @@
+#!/bin/sh
+# Double-check all tracked files before allowing a push to remote.
+node MECHSTUDY-OS/tools/scan-secrets.mjs

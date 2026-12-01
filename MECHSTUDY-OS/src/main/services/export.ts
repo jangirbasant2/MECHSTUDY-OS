@@ -3,6 +3,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, basename, join, extname } from 'node:path';
 import { all, get } from '../db';
+import { checkDocumentLock } from './library';
 
 /**
  * Annotated PDF export.
@@ -87,10 +88,14 @@ function wrapLines(
 export async function exportAnnotatedPdf(opts: ExportOptions): Promise<{
   outPath: string; pages: number; highlights: number; inkStrokes: number; noteMarkers: number;
 }> {
-  const doc = get<{ id: number; path: string; filename: string; page_count: number }>(
-    'SELECT id, path, filename, page_count FROM documents WHERE id = ?', opts.documentId
+  const doc = get<any>(
+    'SELECT * FROM documents WHERE id = ?', opts.documentId
   );
   if (!doc) throw new Error('Document not found');
+  const lock = checkDocumentLock(doc);
+  if (lock.isLocked) {
+    throw new Error('Access Denied: Lifetime Notes Pass required to export this handwritten note.');
+  }
   if (!existsSync(doc.path)) throw new Error(`Source PDF is missing: ${doc.path}`);
   if (existsSync(opts.outPath) && opts.outPath === doc.path) {
     throw new Error('Refusing to overwrite the original PDF. Choose a different output file.');
@@ -344,8 +349,12 @@ export interface PageOpOptions {
  * scanned handwriting is never re-flowed or "edited" as text.
  */
 export async function pageOperations(opts: PageOpOptions): Promise<{ outPath: string; pages: number }> {
-  const doc = get<{ path: string }>('SELECT path FROM documents WHERE id = ?', opts.documentId);
+  const doc = get<any>('SELECT * FROM documents WHERE id = ?', opts.documentId);
   if (!doc) throw new Error('Document not found');
+  const lock = checkDocumentLock(doc);
+  if (lock.isLocked) {
+    throw new Error('Access Denied: Lifetime Notes Pass required to perform page operations on this handwritten note.');
+  }
   if (!existsSync(doc.path)) throw new Error(`Source PDF is missing: ${doc.path}`);
   if (opts.outPath === doc.path) throw new Error('Refusing to overwrite the original PDF.');
   if (extname(opts.outPath).toLowerCase() !== '.pdf') throw new Error('Output file must end with .pdf');

@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import { existsSync, mkdirSync, copyFileSync, statSync, readdirSync, rmSync } from 'node:fs';
 import { writeFile, readFile, mkdir } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { all, get, run, getDb, dbPath, appDataDir, closeDb, initDb } from '../db';
@@ -94,7 +94,12 @@ export interface RestoreResult { restored: boolean; requiresRestart: boolean; sa
 export async function restoreBackup(id: number): Promise<RestoreResult> {
   const row = get<{ id: number; path: string }>('SELECT id, path FROM backups WHERE id = ?', id);
   if (!row) throw new Error('Backup not found in the database');
-  const sourceDb = join(row.path, 'mechstudy.db');
+  const root = resolve(backupRoot());
+  const target = resolve(row.path);
+  if (!target.startsWith(root) || target === root) {
+    throw new Error('Security Exception: Attempted to restore backup outside of backup directory.');
+  }
+  const sourceDb = join(target, 'mechstudy.db');
   if (!existsSync(sourceDb)) throw new Error(`Backup file is missing: ${sourceDb}`);
 
   // Validate the backup before destroying anything.
@@ -121,7 +126,12 @@ export async function restoreBackup(id: number): Promise<RestoreResult> {
 export function deleteBackup(id: number): { deleted: boolean } {
   const row = get<{ path: string }>('SELECT path FROM backups WHERE id = ?', id);
   if (!row) return { deleted: false };
-  try { rmSync(row.path, { recursive: true, force: true }); } catch { /* ignore */ }
+  const root = resolve(backupRoot());
+  const target = resolve(row.path);
+  if (!target.startsWith(root) || target === root) {
+    throw new Error('Security Exception: Attempted to delete folder outside of backup directory.');
+  }
+  try { rmSync(target, { recursive: true, force: true }); } catch { /* ignore */ }
   run('DELETE FROM backups WHERE id = ?', id);
   return { deleted: true };
 }

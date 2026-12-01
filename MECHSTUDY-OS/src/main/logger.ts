@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { redactSensitiveData } from './services/redact';
 
 /**
  * Minimal file logger. Deliberately never logs document text — only channel
@@ -26,9 +27,10 @@ function ensureFile(): string | null {
 function write(level: string, args: unknown[]) {
   const file = ensureFile();
   if (!file) return;
-  const text = args
+  const rawText = args
     .map(a => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'string' ? a : safeJson(a)))
     .join(' ');
+  const text = redactSensitiveData(rawText);
   try {
     appendFileSync(file, `${new Date().toISOString()} [${level}] ${text}\n`, 'utf8');
   } catch { /* ignore */ }

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Block commits that include API keys, private keys, or forbidden .env/secret files.
+node MECHSTUDY-OS/tools/scan-secrets.mjs --staged

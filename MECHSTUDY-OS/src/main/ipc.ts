@@ -60,7 +60,7 @@ import {
   registerUser, loginUser, getCurrentSession, logout, redeemLicenseKey,
   changePassword, isDefaultAdminPasswordActive,
   getAdminStats, listUsersForAdmin, updateUserRole, updateUserLicense,
-  generateLicenseKeys, listLicenseKeys, revokeUserLicense,
+  generateLicenseKeys, listLicenseKeys, revokeUserLicense, requireAdmin,
 } from './services/auth';
 import {
   listConversations, createConversation, getConversation, updateConversation,
@@ -161,6 +161,20 @@ export function pyqFolderInfo(): { folder: string; exists: boolean } {
 
 /* ------------------------------------------------------------------ */
 
+export function assertSafePath(p: unknown, fieldName = 'path'): string {
+  if (typeof p !== 'string' || !p.trim()) {
+    throw new Error(`Invalid ${fieldName}: must be a non-empty string`);
+  }
+  const clean = p.trim();
+  if (clean.includes('\0')) {
+    throw new Error(`Security Exception: Null bytes are not permitted in ${fieldName}`);
+  }
+  if (clean.startsWith('\\\\') || clean.startsWith('//') || /^[a-zA-Z]:[\\/]{2}/.test(clean)) {
+    throw new Error(`Security Exception: Remote UNC paths are prohibited (${fieldName})`);
+  }
+  return clean;
+}
+
 export function registerIpc(): void {
   /* ---------------- app ---------------- */
   handle('app:info', () => {
@@ -180,26 +194,28 @@ export function registerIpc(): void {
   });
 
   handle('app:setProjectRoot', ({ path }) => {
-    if (typeof path !== 'string') throw new Error('Invalid path');
-    if (path && !existsSync(path)) throw new Error(`Folder does not exist: ${path}`);
-    setSetting('projectRoot', path);
-    return { projectRoot: path };
+    const safe = assertSafePath(path, 'projectRoot');
+    if (safe && !existsSync(safe)) throw new Error(`Folder does not exist: ${safe}`);
+    setSetting('projectRoot', safe);
+    return { projectRoot: safe };
   });
 
   handle('app:openPath', ({ path }) => {
-    if (typeof path !== 'string' || !existsSync(path)) throw new Error('Path does not exist');
-    const ext = extname(path).toLowerCase();
+    const safe = assertSafePath(path, 'path');
+    if (!existsSync(safe)) throw new Error('Path does not exist');
+    const ext = extname(safe).toLowerCase();
     const DANGEROUS_EXTENSIONS = ['.exe', '.bat', '.cmd', '.ps1', '.vbs', '.msi', '.reg', '.wsf', '.com', '.scr', '.pif'];
     if (DANGEROUS_EXTENSIONS.includes(ext)) {
       throw new Error(`Security Exception: Opening executable files (${ext}) is prohibited.`);
     }
-    shell.openPath(path);
+    shell.openPath(safe);
     return true;
   });
 
   handle('app:revealPath', ({ path }) => {
-    if (typeof path !== 'string' || !existsSync(path)) throw new Error('Path does not exist');
-    shell.showItemInFolder(path);
+    const safe = assertSafePath(path, 'path');
+    if (!existsSync(safe)) throw new Error('Path does not exist');
+    shell.showItemInFolder(safe);
     return true;
   });
 
@@ -278,10 +294,11 @@ export function registerIpc(): void {
   });
 
   handle('library:scan', async ({ dir }) => {
-    if (!dir || !existsSync(dir)) throw new Error('Folder not found');
-    const files = await scanFolder(dir);
+    const safe = assertSafePath(dir, 'dir');
+    if (!existsSync(safe)) throw new Error('Folder not found');
+    const files = await scanFolder(safe);
     return {
-      dir,
+      dir: safe,
       files,
       totalBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
       alreadyImported: files.filter(f => f.alreadyImported).length,
@@ -290,7 +307,8 @@ export function registerIpc(): void {
 
   handle('library:import', async ({ files, root }) => {
     if (!Array.isArray(files) || !files.length) throw new Error('No files to import');
-    const result = await importFiles(files, root ?? null, p => send('import:progress', p));
+    const safeRoot = root ? assertSafePath(root, 'root') : null;
+    const result = await importFiles(files, safeRoot, p => send('import:progress', p));
     return result;
   });
 
@@ -313,8 +331,9 @@ export function registerIpc(): void {
   handle('library:stats', () => libraryStats());
   handle('library:refresh', () => refreshAvailability());
   handle('library:relink', async ({ id, newPath }) => {
-    if (!newPath || !existsSync(newPath)) throw new Error('File not found');
-    await relinkDocument(Number(id), newPath);
+    const safe = assertSafePath(newPath, 'newPath');
+    if (!existsSync(safe)) throw new Error('File not found');
+    await relinkDocument(Number(id), safe);
     return true;
   });
   handle('library:duplicates', () => findDuplicates());
@@ -496,8 +515,9 @@ export function registerIpc(): void {
 
   /* ---------------- pdf helpers ---------------- */
   handle('pdf:inspect', async ({ path }) => {
-    if (!path || !existsSync(path)) throw new Error('File not found');
-    return inspectPdf(path);
+    const safe = assertSafePath(path, 'path');
+    if (!existsSync(safe)) throw new Error('File not found');
+    return inspectPdf(safe);
   });
   handle('pdf:pages', async ({ documentId, pages }) => {
     const doc = get<any>('SELECT * FROM documents WHERE id = ?', Number(documentId));
@@ -561,8 +581,14 @@ export function registerIpc(): void {
   /* ---------------- backup ---------------- */
   handle('backup:create', ({ label }) => createBackup(label));
   handle('backup:list', () => listBackups());
-  handle('backup:restore', ({ id }) => restoreBackup(Number(id)));
-  handle('backup:delete', ({ id }) => deleteBackup(Number(id)));
+  handle('backup:restore', ({ id }) => {
+    requireAdmin();
+    return restoreBackup(Number(id));
+  });
+  handle('backup:delete', ({ id }) => {
+    requireAdmin();
+    return deleteBackup(Number(id));
+  });
   handle('backup:info', () => databaseInfo());
   handle('backup:scan', () => scanBackupFolder());
 
@@ -915,8 +941,16 @@ export function registerIpc(): void {
   });
 
   /* ---------------- 1-Click Encrypted Workspace Backup (.mechbackup) ---------------- */
-  handle('backup:exportArchive', ({ savePath, password }) => exportEncryptedBackup(savePath, password));
-  handle('backup:importArchive', ({ filePath, password }) => importEncryptedBackup(filePath, password));
+  handle('backup:exportArchive', ({ savePath, password }) => {
+    requireAdmin();
+    const safe = assertSafePath(savePath, 'savePath');
+    return exportEncryptedBackup(safe, password);
+  });
+  handle('backup:importArchive', ({ filePath, password }) => {
+    requireAdmin();
+    const safe = assertSafePath(filePath, 'filePath');
+    return importEncryptedBackup(safe, password);
+  });
   handle('backup:pickSaveArchive', async ({ defaultName }) => {
     const res = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
       title: 'Export Workspace Backup (.mechbackup)',

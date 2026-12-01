@@ -7,6 +7,7 @@ import { formatMemoriesForPrompt } from './memory';
 import { ToolRegistry } from './toolRegistry';
 import { retrieveRagContext } from './rag';
 import { indexTextLayer } from '../indexer';
+import { checkDocumentLock } from '../library';
 import type {
   AiCitation,
   AiStreamChunk,
@@ -473,25 +474,36 @@ export async function processUserMessage(
 
   // RAG Priority: selected text > current page > relevant pages in open PDF > attached materials > general knowledge
   let selectedTextContext = '';
-  if (req.selectedText && req.selectedText.trim()) {
-    selectedTextContext = `\n\n[STUDENT SELECTED TEXT (PRIORITY 1 - HIGHEST)]\nThe student explicitly selected and highlighted this exact passage from the page:\n\"\"\"\n${req.selectedText.trim()}\n\"\"\"\nDirectly address, explain, simplify, or solve based on this selected text!`;
-  }
-
   let pageContext = '';
-  if (req.contextDocumentId && req.contextPage) {
+
+  if (req.contextDocumentId) {
     try {
-      const doc = get<{ filename: string }>('SELECT filename FROM documents WHERE id = ?', req.contextDocumentId);
-      const pageRow = get<{ text: string | null; ocr_text: string | null }>(
-        'SELECT text, ocr_text FROM document_pages WHERE document_id = ? AND page = ?',
-        req.contextDocumentId, req.contextPage
-      );
-      const text = (pageRow?.text || pageRow?.ocr_text || '').trim();
-      if (text) {
-        pageContext = `\n\n[OPEN DOCUMENT PAGE CONTEXT (Priority 2)]\nDocument: "${doc?.filename || 'Current Document'}" (Doc #${req.contextDocumentId}), Page: ${req.contextPage}\n\"\"\"\n${text.slice(0, 3500)}\n\"\"\"\nUse this open page context as your primary reference for explanations, derivations, and questions.`;
+      const doc = get<any>('SELECT id, filename, material_type FROM documents WHERE id = ?', req.contextDocumentId);
+      const lock = checkDocumentLock(doc);
+      if (lock.isLocked) {
+        if (req.contextPage) {
+          pageContext = `\n\n[OPEN DOCUMENT PAGE CONTEXT (Priority 2)]\nDocument: "${doc?.filename || 'Current Document'}" (Doc #${req.contextDocumentId}), Page: ${req.contextPage}\n[Note: Content locked — Lifetime Notes Pass required to access handwritten notes excerpt.]`;
+        }
+      } else {
+        if (req.selectedText && req.selectedText.trim()) {
+          selectedTextContext = `\n\n[STUDENT SELECTED TEXT (PRIORITY 1 - HIGHEST)]\nThe student explicitly selected and highlighted this exact passage from the page:\n"""\n${req.selectedText.trim()}\n"""\nDirectly address, explain, simplify, or solve based on this selected text!`;
+        }
+        if (req.contextPage) {
+          const pageRow = get<{ text: string | null; ocr_text: string | null }>(
+            'SELECT text, ocr_text FROM document_pages WHERE document_id = ? AND page = ?',
+            req.contextDocumentId, req.contextPage
+          );
+          const text = (pageRow?.text || pageRow?.ocr_text || '').trim();
+          if (text) {
+            pageContext = `\n\n[OPEN DOCUMENT PAGE CONTEXT (Priority 2)]\nDocument: "${doc?.filename || 'Current Document'}" (Doc #${req.contextDocumentId}), Page: ${req.contextPage}\n"""\n${text.slice(0, 3500)}\n"""\nUse this open page context as your primary reference for explanations, derivations, and questions.`;
+          }
+        }
       }
     } catch {
       // Non-fatal
     }
+  } else if (req.selectedText && req.selectedText.trim()) {
+    selectedTextContext = `\n\n[STUDENT SELECTED TEXT (PRIORITY 1 - HIGHEST)]\nThe student explicitly selected and highlighted this exact passage from the page:\n"""\n${req.selectedText.trim()}\n"""\nDirectly address, explain, simplify, or solve based on this selected text!`;
   }
 
   // 2. Perform RAG if autoRag enabled or user asks about notes/curriculum

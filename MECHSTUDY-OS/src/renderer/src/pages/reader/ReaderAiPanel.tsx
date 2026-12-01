@@ -404,7 +404,7 @@ export function ReaderAiPanel({
                 <span className="font-semibold">{isUser ? 'You' : 'MECHSTUDY AI Tutor'}</span>
               </div>
               <div className="prose-mech text-[11.5px] leading-relaxed break-words">
-                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
+                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
                   {m.content}
                 </ReactMarkdown>
               </div>
@@ -422,7 +422,7 @@ export function ReaderAiPanel({
               <Spinner size={10} /> Generating explanation…
             </div>
             <div className="prose-mech text-[11.5px] leading-relaxed break-words">
-              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
+              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]} urlTransform={customUrlTransform} components={renderMarkdownComponents}>
                 {streamDelta || 'Thinking…'}
               </ReactMarkdown>
             </div>
