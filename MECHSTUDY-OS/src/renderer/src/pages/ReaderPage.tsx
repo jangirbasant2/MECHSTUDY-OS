@@ -937,9 +937,9 @@ export function ReaderPage() {
     return (
       <EmptyState
         icon={<FileText size={20} />}
-        title="No document open"
-        description="Open a PDF from My Library to read it here. Your annotations are stored in the app database and never written into the original file."
-        action={<button className="btn btn-sm btn-primary" onClick={() => setAppPage('library')}>Open library</button>}
+        title="No PDF open yet"
+        description="Pick any PDF from your Library to read and highlight. Your original PDFs are never modified."
+        action={<button className="btn btn-sm btn-primary" onClick={() => setAppPage('library')}>Choose a PDF</button>}
       />
     );
   }

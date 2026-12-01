@@ -142,6 +142,8 @@ function GeneralTab({
   onInfoChanged: () => void;
   toast: (m: string, k?: 'info' | 'success' | 'error') => void;
 }) {
+  const simpleSidebar = useApp(s => s.simpleSidebar);
+  const setSimpleSidebar = useApp(s => s.setSimpleSidebar);
   const [exportDir, setExportDir] = React.useState(info.settings.exportDir ?? '');
   const [busy, setBusy] = React.useState(false);
 
@@ -207,6 +209,20 @@ function GeneralTab({
             { value: 'dark', label: 'Dark' },
             { value: 'light', label: 'Light' },
             { value: 'system', label: 'Follow system' },
+          ]}
+        />
+      </Card>
+
+      <Card title="Sidebar layout" description="Choose Simple mode for clean 6-item navigation or All tools to show every page directly." icon={<SettingsIcon size={14} />}>
+        <Segmented
+          value={simpleSidebar ? 'simple' : 'all'}
+          onChange={(val) => {
+            setSimpleSidebar(val === 'simple');
+            toast(val === 'simple' ? 'Switched to Simple Sidebar' : 'Showing all sidebar pages', 'info');
+          }}
+          options={[
+            { value: 'simple', label: 'Simple (Recommended)' },
+            { value: 'all', label: 'All pages' },
           ]}
         />
       </Card>

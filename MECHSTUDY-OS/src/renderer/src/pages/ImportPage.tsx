@@ -164,8 +164,8 @@ export function ImportPage() {
     <div className="scroll-y h-full">
       <div className="mx-auto max-w-[1100px] px-5 py-5">
         <SectionHeader
-          title="Import study material"
-          description="The app reads PDFs where they already are. It never copies, renames, moves, recompresses or overwrites a file. Only the path, size, hash and page count are recorded."
+          title="Add study PDFs"
+          description="Select a folder of PDF notes or textbooks. Original files stay right where they are and are never modified."
         />
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

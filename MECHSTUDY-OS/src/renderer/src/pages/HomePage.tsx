@@ -1,7 +1,7 @@
 import React from 'react';
 import {
-  Play, Clock, BookOpen, CheckCircle2, AlertCircle, TrendingUp, Flame,
-  ArrowRight, FolderInput, GraduationCap, Sparkles, FileText, Timer, Plus, Award,
+  Play, Clock, BookOpen, CheckCircle2, AlertCircle, Flame,
+  ArrowRight, FolderInput, GraduationCap, Sparkles, FileText, Timer, Award, Bot, HelpCircle, X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -22,11 +22,16 @@ export function HomePage() {
   const setTimer = useApp(s => s.setTimer);
   const toast = useApp(s => s.toast);
   const activeExamMode = useApp(s => s.activeExamMode);
+  const setActiveExamMode = useApp(s => s.setActiveExamMode);
+  const setGuideOpen = useApp(s => s.setGuideOpen);
+  const onboardingDismissed = useApp(s => s.onboardingDismissed);
+  const dismissOnboarding = useApp(s => s.dismissOnboarding);
 
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [tasks, setTasks] = React.useState<TaskRow[]>([]);
   const [recent, setRecent] = React.useState<DocumentRow[]>([]);
+  const [totalDocs, setTotalDocs] = React.useState<number>(0);
   const [due, setDue] = React.useState<ReviewRow[]>([]);
   const [dueRevisions, setDueRevisions] = React.useState<DueRevisionTopic[]>([]);
   const [profile, setProfile] = React.useState<UserProfile | null>(null);
@@ -60,6 +65,7 @@ export function HomePage() {
         api.gamification.getDueRevisions().catch(() => []),
       ]);
       setTasks(t);
+      setTotalDocs(docs.length);
       setRecent(docs.filter(d => d.last_opened_at).slice(0, 5));
       setDue(r);
       setRtu(rtuP);
@@ -197,6 +203,93 @@ export function HomePage() {
             </button>
           </div>
         </div>
+        {/* Quick Start 3-Step Guide for New Users */}
+        {(totalDocs === 0 || !onboardingDismissed) && (
+          <div
+            className="mb-5 rounded-xl border p-4 shadow-sm"
+            style={{ background: 'var(--color-panel)', borderColor: 'color-mix(in srgb, var(--color-accent) 35%, var(--color-border))' }}
+            data-testid="quick-start-card"
+          >
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <div>
+                <h3 className="text-[13.5px] font-semibold" style={{ color: 'var(--color-text)' }}>
+                  Get started in 3 steps
+                </h3>
+                <p className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                  Follow these steps to set up your study workspace.
+                </p>
+              </div>
+              {totalDocs > 0 && (
+                <button
+                  className="btn btn-ghost btn-icon h-7 w-7"
+                  onClick={dismissOnboarding}
+                  title="Hide quick start"
+                  aria-label="Hide quick start"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="rounded-lg border p-3 flex flex-col justify-between" style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}>
+                <div>
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--color-accent)' }}>Step 1</div>
+                  <div className="mt-0.5 text-[12.5px] font-semibold">Pick your exam goal</div>
+                  <p className="mt-0.5 text-[11px]" style={{ color: 'var(--color-muted)' }}>Switch anytime at the top.</p>
+                </div>
+                <div className="mt-3 flex gap-1.5">
+                  <button
+                    className={`btn btn-sm flex-1 ${activeExamMode === 'RTU' ? 'btn-primary' : ''}`}
+                    onClick={() => setActiveExamMode('RTU')}
+                  >
+                    RTU B.Tech
+                  </button>
+                  <button
+                    className={`btn btn-sm flex-1 ${activeExamMode === 'GATE' ? 'btn-primary' : ''}`}
+                    onClick={() => setActiveExamMode('GATE')}
+                  >
+                    GATE ME
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border p-3 flex flex-col justify-between" style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}>
+                <div>
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--color-accent)' }}>Step 2</div>
+                  <div className="mt-0.5 text-[12.5px] font-semibold">Add your PDF folder</div>
+                  <p className="mt-0.5 text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                    {totalDocs > 0 ? `${totalDocs} PDFs in your library.` : 'Your original files stay untouched.'}
+                  </p>
+                </div>
+                <button
+                  className="btn btn-sm btn-primary mt-3 self-start"
+                  onClick={() => setPage('import')}
+                >
+                  <FolderInput size={12} />
+                  {totalDocs > 0 ? 'Add more PDFs' : 'Select Study Folder'}
+                </button>
+              </div>
+
+              <div className="rounded-lg border p-3 flex flex-col justify-between" style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}>
+                <div>
+                  <div className="text-[11px] font-semibold" style={{ color: 'var(--color-accent)' }}>Step 3</div>
+                  <div className="mt-0.5 text-[12.5px] font-semibold">Ask AI or open a PDF</div>
+                  <p className="mt-0.5 text-[11px]" style={{ color: 'var(--color-muted)' }}>Jump straight to the exact page.</p>
+                </div>
+                <div className="mt-3 flex gap-1.5">
+                  <button className="btn btn-sm btn-primary" onClick={() => setPage('ai')}>
+                    <Bot size={12} /> Ask AI Tutor
+                  </button>
+                  <button className="btn btn-sm" onClick={() => setPage('library')}>
+                    Library
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="mb-5 flex items-end justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold">Today</h2>
@@ -207,8 +300,8 @@ export function HomePage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button className="btn btn-sm" onClick={() => setPage('planner')}>
-              <Plus size={13} /> Plan study
+            <button className="btn btn-sm" onClick={() => setGuideOpen(true)}>
+              <HelpCircle size={13} /> Quick guide
             </button>
             <button className="btn btn-sm btn-primary" onClick={() => setPage('library')}>
               <BookOpen size={13} /> Open library
@@ -335,7 +428,7 @@ export function HomePage() {
           <section className="card p-4">
             <SectionHeader
               title="Revision due"
-              description="Scheduled by the spaced-repetition intervals you configured."
+              description="Topics ready for quick review."
               action={<button className="btn btn-sm" onClick={() => setPage('revision')}>All</button>}
             />
             {due.length === 0 ? (
@@ -371,7 +464,7 @@ export function HomePage() {
           <section className="card p-4">
             <SectionHeader
               title="RTU progress"
-              description="Calculated from topics you marked complete."
+              description="Based on topics you marked done."
               action={<button className="btn btn-sm" onClick={() => setPage('rtu')}>Open</button>}
             />
             {rtu ? (
@@ -426,7 +519,7 @@ export function HomePage() {
           <section className="card p-4">
             <SectionHeader
               title="GATE progress"
-              description="Theory, practice and revision are tracked separately."
+              description="Topics mastered and practice score."
               action={<button className="btn btn-sm" onClick={() => setPage('gate')}>Open</button>}
             />
             {gate ? (
@@ -520,7 +613,7 @@ export function HomePage() {
           <section className="card p-4 lg:col-span-3">
             <SectionHeader
               title="This week"
-              description="All figures come from recorded study sessions — no estimates."
+              description="Recorded study time across your sessions."
               action={<button className="btn btn-sm" onClick={() => setPage('analytics')}>Analytics</button>}
             />
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

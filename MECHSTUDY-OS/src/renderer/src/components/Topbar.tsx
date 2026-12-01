@@ -1,9 +1,9 @@
 import React from 'react';
 import {
-  Search, StickyNote, Sun, Moon, Settings, Play, Pause, Square, Timer,
-  PanelLeftClose, PanelTopClose, GraduationCap, Sparkles, Bot, Eye, EyeOff,
-  CheckCircle2, AlertCircle, Loader2, ChevronDown, ChevronRight, FileText, Cpu, Award,
-  Shield, LogIn, Lock,
+  Search, StickyNote, Sun, Moon, Play, Pause, Square, Timer,
+  PanelLeftClose, GraduationCap, Sparkles, Bot, Eye, EyeOff,
+  CheckCircle2, AlertCircle, Loader2, ChevronDown, Cpu,
+  LogIn, Lock, HelpCircle, ExternalLink, Settings, Shield, Award, LogOut, LayoutGrid,
 } from 'lucide-react';
 import { useApp } from '../store';
 import { pageTitle } from './Sidebar';
@@ -14,6 +14,7 @@ export function Topbar() {
   const page = useApp(s => s.page);
   const setPage = useApp(s => s.setPage);
   const setPaletteOpen = useApp(s => s.setPaletteOpen);
+  const setGuideOpen = useApp(s => s.setGuideOpen);
   const openQuickNote = useApp(s => s.openQuickNote);
   const theme = useApp(s => s.theme);
   const setTheme = useApp(s => s.setTheme);
@@ -22,14 +23,17 @@ export function Topbar() {
   const resetTimer = useApp(s => s.resetTimer);
   const toast = useApp(s => s.toast);
   const toggleSidebarVisible = useApp(s => s.toggleSidebarVisible);
-  const toggleTopbarVisible = useApp(s => s.toggleTopbarVisible);
   const activeExamMode = useApp(s => s.activeExamMode);
   const setActiveExamMode = useApp(s => s.setActiveExamMode);
   const currentUser = useApp(s => s.currentUser);
+  const logoutUser = useApp(s => s.logoutUser);
+  const simpleSidebar = useApp(s => s.simpleSidebar);
+  const setSimpleSidebar = useApp(s => s.setSimpleSidebar);
   const setUpgradeModalOpen = useApp(s => s.setUpgradeModalOpen);
 
-  // Google AI Studio Header Menu state
+  // Google AI Studio & Account Header Menu state
   const [aiMenuOpen, setAiMenuOpen] = React.useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [apiKey, setApiKey] = React.useState('');
   const [showKey, setShowKey] = React.useState(false);
   const [selectedModel, setSelectedModel] = React.useState('gemini-2.5-flash');
@@ -39,6 +43,7 @@ export function Topbar() {
   const [isTesting, setIsTesting] = React.useState(false);
 
   const menuRef = React.useRef<HTMLDivElement>(null);
+  const accountMenuRef = React.useRef<HTMLDivElement>(null);
 
   // Load existing AI settings on mount
   React.useEffect(() => {
@@ -58,20 +63,23 @@ export function Topbar() {
       .catch(() => {});
   }, []);
 
-  // Close AI dropdown when clicking outside
+  // Close dropdowns when clicking outside
   React.useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setAiMenuOpen(false);
       }
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
     };
-    if (aiMenuOpen) {
+    if (aiMenuOpen || accountMenuOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [aiMenuOpen]);
+  }, [aiMenuOpen, accountMenuOpen]);
 
   const onToggleTheme = () => {
     setTheme(theme === 'dark' ? 'light' : 'dark');
@@ -285,7 +293,7 @@ export function Topbar() {
               <div className="flex items-center justify-between pb-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
                 <div className="flex items-center gap-2">
                   <Cpu size={16} className="text-cyan-400" />
-                  <span className="text-xs font-semibold text-[var(--color-text)]">Google AI Studio</span>
+                  <span className="text-xs font-semibold text-[var(--color-text)]">Gemini AI Setup</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px]">
                   {keyStatus === 'connected' ? (
@@ -301,7 +309,7 @@ export function Topbar() {
                       <Loader2 size={12} className="animate-spin" /> Testing...
                     </span>
                   ) : (
-                    <span className="text-[var(--color-muted)]">No Key</span>
+                    <span className="text-[var(--color-muted)]">Not connected</span>
                   )}
                 </div>
               </div>
@@ -309,14 +317,24 @@ export function Topbar() {
               <div className="mt-3 space-y-3">
                 {/* API Key Input */}
                 <div>
-                  <label className="block text-[11px] font-medium text-[var(--color-muted)] mb-1">
-                    Google AI Studio API Key
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium text-[var(--color-muted)]">
+                      Gemini API Key
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void api.app.openExternal('https://aistudio.google.com/apikey')}
+                      className="inline-flex items-center gap-1 text-[10.5px] text-cyan-400 hover:underline"
+                    >
+                      <span>Get free key</span>
+                      <ExternalLink size={10} />
+                    </button>
+                  </div>
                   <div className="relative flex items-center">
                     <input
                       type={showKey ? 'text' : 'password'}
                       className="input w-full pr-8 text-xs font-mono"
-                      placeholder="AIzaSy..."
+                      placeholder="Paste your key here…"
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
                     />
@@ -347,16 +365,16 @@ export function Topbar() {
                 {/* Gemini Model Selector */}
                 <div>
                   <label className="block text-[11px] font-medium text-[var(--color-muted)] mb-1">
-                    Active Gemini Model
+                    AI Model
                   </label>
                   <select
-                    className="input w-full text-xs font-mono"
+                    className="input w-full text-xs"
                     value={selectedModel}
                     onChange={handleModelChange}
                   >
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Fast, Multimodal &amp; Highly Reliable - Default)</option>
-                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra-Fast Lightweight Flash)</option>
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Next-Gen Flash Preview)</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
+                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Fastest)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Preview)</option>
                   </select>
                 </div>
 
@@ -366,8 +384,8 @@ export function Topbar() {
                   style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)' }}
                 >
                   <div className="min-w-0 pr-2">
-                    <div className="text-[11px] font-semibold text-[var(--color-text)]">Auto Scanned-PDF OCR</div>
-                    <div className="text-[10px] text-[var(--color-faint)] truncate">Index handwritten notes into FTS5</div>
+                    <div className="text-[11px] font-semibold text-[var(--color-text)]">Read Scanned PDFs</div>
+                    <div className="text-[10px] text-[var(--color-faint)] truncate">Make handwritten notes searchable</div>
                   </div>
                   <button
                     type="button"
@@ -395,30 +413,12 @@ export function Topbar() {
                 >
                   {isTesting ? (
                     <>
-                      <Loader2 size={13} className="animate-spin" /> Verifying Connection...
+                      <Loader2 size={13} className="animate-spin" /> Connecting...
                     </>
                   ) : (
-                    'Test & Save Configuration'
+                    'Connect & Save'
                   )}
                 </button>
-
-                {/* Profile & Trophies Link */}
-                <div className="pt-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
-                  <button
-                    type="button"
-                    className="w-full flex items-center justify-between text-xs py-1.5 px-2 rounded-lg transition-colors text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-panel2)]"
-                    onClick={() => {
-                      setPage('profile');
-                      setAiMenuOpen(false);
-                    }}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Award size={14} className="text-amber-400" />
-                      <span className="font-medium">Profile &amp; Trophies</span>
-                    </span>
-                    <ChevronRight size={13} />
-                  </button>
-                </div>
               </div>
             </div>
           )}
@@ -479,17 +479,15 @@ export function Topbar() {
           {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
         </button>
 
-        {/* Admin Governance Quick Link */}
-        {currentUser?.role === 'admin' && (
-          <button
-            className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20"
-            onClick={() => setPage('admin')}
-            title="Administrator Governance Panel"
-          >
-            <Shield size={13} />
-            <span className="hidden md:inline">Admin</span>
-          </button>
-        )}
+        <button
+          className="btn btn-ghost btn-icon"
+          onClick={() => setGuideOpen(true)}
+          title="How MECHSTUDY OS works"
+          aria-label="Open quick guide"
+          data-testid="topbar-help-guide"
+        >
+          <HelpCircle size={16} />
+        </button>
 
         {/* Free Plan Upgrade Banner Button */}
         {currentUser && currentUser.licenseType === 'free' && currentUser.role !== 'admin' && (
@@ -503,19 +501,97 @@ export function Topbar() {
           </button>
         )}
 
-        {/* User Account / Sign In */}
+        {/* User Account Menu / Sign In */}
         {currentUser ? (
-          <button
-            className="flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-all"
-            style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)', color: 'var(--color-text)' }}
-            onClick={() => setPage('profile')}
-            title={`${currentUser.username} (${currentUser.role})`}
-          >
-            <span className="h-5 w-5 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center font-bold text-[10px] border border-cyan-500/30">
-              {currentUser.username.charAt(0).toUpperCase()}
-            </span>
-            <span className="hidden xl:inline truncate max-w-[100px]">{currentUser.username}</span>
-          </button>
+          <div className="relative" ref={accountMenuRef}>
+            <button
+              className="flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-all"
+              style={{ background: 'var(--color-panel2)', borderColor: 'var(--color-border)', color: 'var(--color-text)' }}
+              onClick={() => setAccountMenuOpen(v => !v)}
+              title={`${currentUser.username} — Account & Settings`}
+              aria-expanded={accountMenuOpen}
+            >
+              <span className="h-5 w-5 rounded-full bg-cyan-500/20 text-cyan-400 flex items-center justify-center font-bold text-[10px] border border-cyan-500/30">
+                {currentUser.username.charAt(0).toUpperCase()}
+              </span>
+              <span className="hidden xl:inline truncate max-w-[100px]">{currentUser.username}</span>
+              <ChevronDown size={12} className="opacity-60" />
+            </button>
+
+            {accountMenuOpen && (
+              <div
+                className="absolute right-0 top-full mt-2 z-50 w-56 rounded-xl border p-2 shadow-2xl space-y-0.5"
+                style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}
+                data-testid="account-dropdown"
+              >
+                <div className="px-2.5 py-2 border-b mb-1" style={{ borderColor: 'var(--color-border)' }}>
+                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--color-text)' }}>
+                    {currentUser.username}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--color-muted)' }}>
+                    {currentUser.role === 'admin'
+                      ? 'Administrator'
+                      : currentUser.licenseType === 'lifetime_notes'
+                      ? 'Lifetime Notes Pass'
+                      : 'Free Plan'}
+                  </div>
+                </div>
+
+                <button
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--color-panel2)]"
+                  onClick={() => { setPage('profile'); setAccountMenuOpen(false); }}
+                >
+                  <Award size={14} className="text-amber-400" />
+                  <span>Profile &amp; Trophies</span>
+                </button>
+
+                <button
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--color-panel2)]"
+                  onClick={() => { setPage('settings'); setAccountMenuOpen(false); }}
+                >
+                  <Settings size={14} className="text-sky-400" />
+                  <span>Settings</span>
+                </button>
+
+                {currentUser.role === 'admin' && (
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-400 hover:bg-[var(--color-panel2)]"
+                    onClick={() => { setPage('admin'); setAccountMenuOpen(false); }}
+                  >
+                    <Shield size={14} />
+                    <span>Admin Panel</span>
+                  </button>
+                )}
+
+                <button
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--color-panel2)]"
+                  onClick={() => {
+                    const next = !simpleSidebar;
+                    setSimpleSidebar(next);
+                    toast(next ? 'Simple sidebar enabled' : 'Showing all sidebar pages', 'info');
+                  }}
+                >
+                  <span className="flex items-center gap-2">
+                    <LayoutGrid size={14} className="text-cyan-400" />
+                    <span>Sidebar view</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-cyan-400">
+                    {simpleSidebar ? 'Simple' : 'All'}
+                  </span>
+                </button>
+
+                <div className="pt-1 mt-1 border-t" style={{ borderColor: 'var(--color-border)' }}>
+                  <button
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-rose-400 hover:bg-[var(--color-panel2)]"
+                    onClick={() => { void logoutUser(); setAccountMenuOpen(false); }}
+                  >
+                    <LogOut size={14} />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         ) : (
           <button
             className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium border-cyan-500/30 bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 transition-all"
@@ -526,25 +602,6 @@ export function Topbar() {
             <span className="hidden sm:inline">Sign In</span>
           </button>
         )}
-
-        <button
-          className="btn btn-ghost btn-icon"
-          onClick={() => setPage('settings')}
-          title="Settings"
-          aria-label="Open settings"
-        >
-          <Settings size={16} />
-        </button>
-
-        <button
-          className="btn btn-ghost btn-icon"
-          onClick={toggleTopbarVisible}
-          title="Hide top toolbar (recover it from the floating button)"
-          aria-label="Hide top toolbar"
-          data-testid="topbar-hide"
-        >
-          <PanelTopClose size={16} />
-        </button>
       </div>
     </header>
   );

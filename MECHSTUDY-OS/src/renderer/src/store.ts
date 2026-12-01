@@ -33,6 +33,7 @@ interface AppState {
   // able to hide chrome that only the reader can bring back.
   sidebarVisible: boolean;        // sidebar shown at all (persisted)
   sidebarCollapsed: boolean;      // sidebar shown as a 58px rail (persisted)
+  simpleSidebar: boolean;         // clean 6-item sidebar vs all pages (persisted)
   topbarVisible: boolean;         // top toolbar shown (persisted)
   readerFocus: boolean;           // reader focus mode: app chrome hidden (session only)
   readerToolbarVisible: boolean;  // reader's own toolbar (persisted)
@@ -42,6 +43,8 @@ interface AppState {
   readerDocId: number | null;
   readerPage: number | null;
   paletteOpen: boolean;
+  guideOpen: boolean;
+  onboardingDismissed: boolean;
   gateCalcOpen: boolean;
   splitViewOpen: boolean;
   splitDocId: number | null;
@@ -78,6 +81,7 @@ interface AppState {
   toggleSidebar(): void;
   setSidebarVisible(v: boolean): void;
   toggleSidebarVisible(): void;
+  setSimpleSidebar(v: boolean): void;
   setTopbarVisible(v: boolean): void;
   toggleTopbarVisible(): void;
   setReaderFocus(v: boolean): void;
@@ -89,6 +93,8 @@ interface AppState {
 
   setTheme(theme: 'dark' | 'light' | 'system'): void;
   setPaletteOpen(open: boolean): void;
+  setGuideOpen(open: boolean): void;
+  dismissOnboarding(): void;
   setGateCalcOpen(open: boolean): void;
   toggleGateCalc(): void;
   setSplitView(open: boolean, docId?: number | null, page?: number | null): void;
@@ -105,6 +111,7 @@ const LS = {
   page: 'ui.page',
   sidebar: 'ui.sidebarCollapsed',
   sidebarVisible: 'ui.sidebarVisible',
+  simpleSidebar: 'ui.simpleSidebar',
   topbarVisible: 'ui.topbarVisible',
   readerToolbar: 'ui.readerToolbarVisible',
   readerPanel: 'ui.readerPanelOpen',
@@ -112,6 +119,7 @@ const LS = {
   readerDoc: 'ui.readerDocId',
   timer: 'ui.timer',
   activeExamMode: 'ui.activeExamMode',
+  onboardingDismissed: 'ui.onboardingDismissed',
 };
 
 const defaultTimer: TimerState = {
@@ -150,6 +158,7 @@ export const useApp = create<AppState>((set, get) => ({
   page: read<PageId>(LS.page, 'home'),
   sidebarVisible: read<boolean>(LS.sidebarVisible, true),
   sidebarCollapsed: read<boolean>(LS.sidebar, false),
+  simpleSidebar: read<boolean>(LS.simpleSidebar, true),
   topbarVisible: read<boolean>(LS.topbarVisible, true),
   readerFocus: false,
   readerToolbarVisible: read<boolean>(LS.readerToolbar, true),
@@ -158,6 +167,8 @@ export const useApp = create<AppState>((set, get) => ({
   readerDocId: read<number | null>(LS.readerDoc, null),
   readerPage: null,
   paletteOpen: false,
+  guideOpen: false,
+  onboardingDismissed: read<boolean>(LS.onboardingDismissed, false),
   gateCalcOpen: false,
   splitViewOpen: false,
   splitDocId: null,
@@ -302,6 +313,11 @@ export const useApp = create<AppState>((set, get) => ({
     get().setSidebarVisible(!get().sidebarVisible);
   },
 
+  setSimpleSidebar(v) {
+    write(LS.simpleSidebar, v);
+    set({ simpleSidebar: v });
+  },
+
   setTopbarVisible(v) {
     write(LS.topbarVisible, v);
     set({ topbarVisible: v });
@@ -351,6 +367,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   setPaletteOpen(open) {
     set({ paletteOpen: open });
+  },
+
+  setGuideOpen(open) {
+    set({ guideOpen: open });
+  },
+
+  dismissOnboarding() {
+    write(LS.onboardingDismissed, true);
+    set({ onboardingDismissed: true });
   },
 
   setGateCalcOpen(open) {

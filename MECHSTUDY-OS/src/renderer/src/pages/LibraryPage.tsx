@@ -160,7 +160,7 @@ export function LibraryPage() {
       <div className="border-b px-5 py-4" style={{ borderColor: 'var(--color-border)' }}>
         <SectionHeader
           title="My Library"
-          description="Every PDF stays exactly where it is. The app records its location, reads its metadata, and stores your annotations separately."
+          description="Browse and open your PDFs. Originals are never modified."
           action={
             <div className="flex items-center gap-2">
               <button
@@ -178,7 +178,7 @@ export function LibraryPage() {
                   }
                 }}
                 disabled={busy}
-                title="Automatically match and link PDFs to RTU and GATE syllabus chapters/units"
+                title="Automatically match PDFs to syllabus chapters"
               >
                 {busy ? <Spinner size={12} /> : <Sparkles size={13} className="text-amber-400" />} Auto-Link Syllabus
               </button>
@@ -186,7 +186,7 @@ export function LibraryPage() {
                 {busy ? <Spinner size={12} /> : <RefreshCw size={13} />} Verify files
               </button>
               <button className="btn btn-sm btn-primary" onClick={() => setPage('import')}>
-                <FolderInput size={13} /> Import folder
+                <FolderInput size={13} /> Add PDFs
               </button>
             </div>
           }
@@ -196,9 +196,9 @@ export function LibraryPage() {
           <Stat label="Documents" value={stats.total} sub={`${bytes(stats.total ? totalBytes : 0)} on disk`} />
           <Stat label="Pages" value={stats.pages.toLocaleString()} sub="Total across the library" />
           <Stat
-            label="Searchable text"
+            label="Searchable"
             value={stats.textLayer}
-            sub={`${pct(stats.textLayer, stats.total)}% have a text layer`}
+            sub={`${pct(stats.textLayer, stats.total)}% ready to search`}
             accent="var(--color-accent2)"
           />
           <Stat label="Starred" value={stats.starred} sub="Pinned in the sidebar" accent="var(--color-warn)" />
@@ -277,7 +277,7 @@ export function LibraryPage() {
             }
             action={
               stats.total === 0
-                ? <button className="btn btn-sm btn-primary" onClick={() => setPage('import')}>Import study folder</button>
+                ? <button className="btn btn-sm btn-primary" onClick={() => setPage('import')}>Add PDFs from folder</button>
                 : <button className="btn btn-sm" onClick={() => { setQ(''); setSubjectFilter(''); setMaterial(''); setStarredOnly(false); }}>Clear filters</button>
             }
           />

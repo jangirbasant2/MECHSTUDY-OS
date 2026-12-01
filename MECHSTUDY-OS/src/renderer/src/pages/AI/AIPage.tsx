@@ -547,9 +547,9 @@ export function AIPage() {
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Sparkles size={16} className="text-amber-400 shrink-0" />
               <div>
-                <div className="font-semibold text-xs">Google AI Studio API Key Required for AI Tutor</div>
+                <div className="font-semibold text-xs">Connect Gemini AI to use the Tutor</div>
                 <div className="text-[11px] opacity-90">
-                  MECHSTUDY AI connects directly to Google AI Studio (<code className="text-cyan-400 font-mono">@google/genai</code>) so you get high-speed tutoring with zero local GPU setup.
+                  Paste your free Google Gemini API key once to ask questions and jump to exact PDF pages.
                 </div>
               </div>
             </div>
@@ -1150,12 +1150,12 @@ export function AIPage() {
                     onChange={e => setSettings({ ...settings, selectedModel: e.target.value })}
                     className="input w-full text-xs"
                   >
-                    <option value="gemini-2.5-flash">gemini-2.5-flash (Fast, Multimodal &amp; Highly Reliable - Default)</option>
-                    <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Ultra-Fast Lightweight Flash)</option>
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Next-Gen Flash Preview)</option>
+                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
+                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Fastest)</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Preview)</option>
                   </select>
                   <p className="text-[11px] text-[var(--color-faint)] mt-1">
-                    Zero GPU RAM required. Runs in the cloud with sub-second response times.
+                    Works instantly without any local setup.
                   </p>
                 </div>
 

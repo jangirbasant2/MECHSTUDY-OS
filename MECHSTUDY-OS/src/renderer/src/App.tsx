@@ -31,6 +31,8 @@ import { ProfilePage } from './pages/ProfilePage';
 import { LoginPage } from './pages/LoginPage';
 import { AdminPage } from './pages/AdminPage';
 import { UpgradeNotesModal } from './components/UpgradeNotesModal';
+import { QuickGuideModal } from './components/QuickGuideModal';
+import { PageHubBar } from './components/PageHubBar';
 
 export function App() {
   const page = useApp(s => s.page);
@@ -195,11 +197,15 @@ export function App() {
       {showSidebar && <Sidebar />}
       <div className="flex min-w-0 flex-1 flex-col">
         {showTopbar && <Topbar />}
-        <main className="min-h-0 flex-1 overflow-hidden">
-          <ErrorBoundary resetKey={page}>{renderPage()}</ErrorBoundary>
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {!chromeHidden && <PageHubBar />}
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ErrorBoundary resetKey={page}>{renderPage()}</ErrorBoundary>
+          </div>
         </main>
       </div>
       <UpgradeNotesModal />
+      <QuickGuideModal />
 
       {/* ---- layout recovery controls (always reachable) ---- */}
 
