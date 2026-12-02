@@ -27,11 +27,21 @@ function KaTeXFormula({ latex, displayMode = true }: { latex: string; displayMod
       return katex.renderToString(latex, {
         displayMode,
         throwOnError: false,
+        trust: false,
       });
     } catch {
       return latex;
     }
   }, [latex, displayMode]);
+
+  if (!displayMode) {
+    return (
+      <span
+        className="inline-block align-baseline text-[12px]"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  }
 
   return (
     <div
@@ -180,9 +190,10 @@ export function FormulasPage() {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto p-4 sm:p-6" style={{ background: 'var(--color-bg)' }}>
+    <div className="scroll-y h-full" style={{ background: 'var(--color-bg)' }}>
+      <div className="mx-auto max-w-[1280px] p-4 sm:p-6">
       {/* Header */}
-      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <div
@@ -410,9 +421,9 @@ export function FormulasPage() {
                       <ul className="space-y-0.5">
                         {formula.variables.map(v => (
                           <li key={v.symbol} className="flex items-baseline gap-1.5">
-                            <code className="px-1 py-0.2 rounded font-mono text-[10px] bg-[var(--color-panel)] text-[var(--color-accent)] font-semibold shrink-0">
-                              {v.symbol}
-                            </code>
+                            <span className="px-1.5 py-0.5 rounded bg-[var(--color-panel)] text-[var(--color-accent)] font-semibold shrink-0">
+                              <KaTeXFormula latex={v.symbol} displayMode={false} />
+                            </span>
                             <span style={{ color: 'var(--color-text)' }}>: {v.name}</span>
                           </li>
                         ))}
@@ -450,9 +461,6 @@ export function FormulasPage() {
                       <span>Practice</span>
                       <ArrowRight size={12} />
                     </button>
-                    <span className="text-[10px] font-mono text-[var(--color-faint)] hidden sm:inline">
-                      ${formula.latex.slice(0, 18)}...$
-                    </span>
                   </div>
                 </div>
 
@@ -465,6 +473,7 @@ export function FormulasPage() {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }

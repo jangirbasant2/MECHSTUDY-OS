@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '../../src/main/db/schema.ts';
+import { safeParseGeminiJson } from '../../src/main/services/ai/jsonSafe.ts';
 
 test('AI schema tables exist and apply cleanly in migrations 8 and 9', () => {
   const db = new DatabaseSync(':memory:');
@@ -386,4 +387,44 @@ test('Curriculum recommendation extracts Mathematics Unit 1 and maps notes corre
   const docs = db.prepare("SELECT filename FROM documents WHERE subject_code = '3ME2-01'").all();
   assert.equal(docs.length, 1);
   assert.equal(docs[0].filename, '1.Gate Notes-Mathematics(s)_optimize.pdf');
+});
+
+test('safeParseGeminiJson repairs unescaped LaTeX backslashes, trailing commas, and fences in RTU paper JSON', () => {
+  // Simulates raw Gemini output with single-escaped LaTeX commands like \sigma, \alpha, \frac, \theta, \int
+  const malformedPayload = [
+    '```json',
+    '{',
+    '  "title": "Advance Engineering Mathematics-I",',
+    '  "totalMarks": 30,',
+    '  "durationMinutes": 90,',
+    '  "sections": [',
+    '    {',
+    '      "name": "Part A",',
+    '      "questions": [',
+    '        {',
+    '          "number": "1(a)",',
+    '          "text": "Evaluate $\\int_0^1 \\frac{x^2}{\\sqrt{1 + \\alpha x}} dx$ when \\sigma = 2 and \\theta = 0.5.",',
+    '          "marks": 2,',
+    '          "solution": "Using \\beta-function and \\rho \\neq 0:\\nApply \\text{Simpson} rule.",',
+    '        },',
+    '      ]',
+    '    }',
+    '  ]',
+    '}',
+    '```',
+  ].join('\n');
+
+  // Strict JSON.parse throws SyntaxError ("Bad escaped character in JSON") on \s, \a, \i, trailing commas, and fences
+  const brokenSingleSlash = malformedPayload.replace(/\\\\/g, '\\');
+  assert.throws(() => JSON.parse(brokenSingleSlash), SyntaxError);
+
+  const parsed = safeParseGeminiJson(brokenSingleSlash, 'RTU paper');
+  assert.equal(parsed.title, 'Advance Engineering Mathematics-I');
+  assert.equal(parsed.totalMarks, 30);
+  assert.equal(parsed.sections[0].questions[0].number, '1(a)');
+  assert.ok(parsed.sections[0].questions[0].text.includes('\\frac{x^2}'));
+  assert.ok(parsed.sections[0].questions[0].text.includes('\\sigma = 2'));
+  assert.ok(parsed.sections[0].questions[0].text.includes('\\theta = 0.5'));
+  assert.ok(parsed.sections[0].questions[0].solution.includes('\\beta-function'));
+  assert.ok(parsed.sections[0].questions[0].solution.includes('\nApply \\text{Simpson} rule.'));
 });

@@ -163,11 +163,11 @@ export function Topbar() {
 
   return (
     <header
-      className="no-select relative flex h-12 shrink-0 items-center justify-between border-b px-3"
+      className="no-select flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3"
       style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}
       data-testid="topbar"
     >
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 items-center gap-2 shrink-0">
         <button
           className="btn btn-ghost btn-icon"
           onClick={toggleSidebarVisible}
@@ -180,14 +180,11 @@ export function Topbar() {
 
         <div className="flex min-w-0 items-baseline gap-2">
           <h1 className="truncate text-[14px] font-semibold">{pageTitle(page)}</h1>
-          <span className="hidden text-[11px] xl:inline" style={{ color: 'var(--color-faint)' }}>
-            MECHSTUDY OS
-          </span>
         </div>
       </div>
 
-      {/* Top Middle: Global RTU <-> GATE Mode Switch */}
-      <div className="absolute left-1/2 -translate-x-1/2 flex items-center" data-testid="top-exam-switch">
+      {/* Center: Global RTU <-> GATE Mode Switch (non-overlapping flex slot) */}
+      <div className="flex items-center shrink-0" data-testid="top-exam-switch">
         <div
           className="flex items-center rounded-lg border p-0.5 shadow-xs transition-all"
           style={{
@@ -202,12 +199,12 @@ export function Topbar() {
               setActiveExamMode('RTU');
               toast('Switched mode to RTU Kota B.Tech III Semester', 'info');
             }}
-            className={`flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition-all ${
               activeExamMode === 'RTU'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
             }`}
-            title="Switch study workspace to RTU Kota (B.Tech III Semester Mechanical: 10 subjects, 34 units)"
+            title="Switch study workspace to RTU Kota (B.Tech III Semester Mechanical)"
             aria-pressed={activeExamMode === 'RTU'}
           >
             <GraduationCap size={14} />
@@ -219,12 +216,12 @@ export function Topbar() {
               setActiveExamMode('GATE');
               toast('Switched mode to GATE Mechanical Engineering', 'info');
             }}
-            className={`flex items-center gap-1.5 rounded-md px-3.5 py-1 text-xs font-semibold transition-all ${
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition-all ${
               activeExamMode === 'GATE'
                 ? 'bg-cyan-600 text-white shadow-xs'
                 : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
             }`}
-            title="Switch study workspace to GATE Mechanical Engineering (65 Qs / 180 min / Virtual Calculator)"
+            title="Switch study workspace to GATE Mechanical Engineering"
             aria-pressed={activeExamMode === 'GATE'}
           >
             <Sparkles size={13} />
@@ -233,18 +230,18 @@ export function Topbar() {
         </div>
       </div>
 
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="flex min-w-0 items-center justify-end gap-1.5">
         <button
-          className="btn btn-ghost h-8 w-[170px] justify-start gap-2 text-xs xl:w-[220px]"
+          className="btn btn-ghost h-8 w-[140px] sm:w-[165px] xl:w-[210px] justify-start gap-2 text-xs"
           onClick={() => setPaletteOpen(true)}
           title="Search everything (Ctrl+K)"
           aria-label="Open command palette"
           style={{ background: 'var(--color-panel2)', border: '1px solid var(--color-border)' }}
         >
-          <Search size={14} />
-          <span className="truncate" style={{ color: 'var(--color-faint)' }}>Search or jump to…</span>
+          <Search size={14} className="shrink-0" />
+          <span className="truncate" style={{ color: 'var(--color-faint)' }}>Search…</span>
           <kbd
-            className="ml-auto rounded px-1 py-0.5 text-[10px]"
+            className="ml-auto hidden sm:inline rounded px-1 py-0.5 text-[10px] shrink-0"
             style={{ background: 'var(--color-panel3)', color: 'var(--color-muted)' }}
           >
             Ctrl K

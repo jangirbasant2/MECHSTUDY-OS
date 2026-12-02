@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import dns from 'node:dns';
 import { getAiSettings } from './settings';
+import { safeParseGeminiJson } from './jsonSafe';
 
 // Prioritize IPv4 for undici fetch to Google AI Studio endpoints
 try {
@@ -410,13 +411,7 @@ Return ONLY a valid JSON object matching this schema:
   });
 
   const rawJson = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(rawJson);
-  } catch {
-    const match = rawJson.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse structured JSON from AI PYQ extraction response.');
-  }
+  return safeParseGeminiJson(rawJson, 'AI PYQ extraction response');
 }
 
 /**
@@ -479,13 +474,7 @@ Return ONLY a valid JSON object:
   });
 
   const text = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(text);
-  } catch {
-    const match = text.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse topic mastery quiz response.');
-  }
+  return safeParseGeminiJson(text, 'topic mastery quiz response');
 }
 
 /**
@@ -529,6 +518,7 @@ ${
 ${existingPyqSnippets.length > 0 ? `REFERENCE RECURRING RTU PYQS TO INCORPORATE / ADAPT:\n${existingPyqSnippets.slice(0, 10).join('\n---\n')}` : ''}
 
 Use standard LaTeX ($...$ and $$...$$) for all engineering formulas and equations.
+CRITICAL JSON RULE: Escape every LaTeX backslash inside JSON strings as double backslashes (e.g. \\frac{1}{2}, \\sigma, \\alpha, \\theta). Never emit unescaped single backslashes inside JSON strings.
 Return ONLY valid JSON matching this structure:
 {
   "title": "${subjectName} - ${mode === 'END_SEM' ? 'Predicted End-Semester Paper' : mode === 'MT1' ? 'Mid-Term 1 Exam' : 'Mid-Term 2 Exam'}",
@@ -570,13 +560,7 @@ Return ONLY valid JSON matching this structure:
   });
 
   const text = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(text);
-  } catch {
-    const match = text.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse generated RTU paper response.');
-  }
+  return safeParseGeminiJson(text, 'generated RTU paper response');
 }
 
 /**
@@ -669,13 +653,7 @@ Return ONLY a JSON object matching this schema:
   });
 
   const rawJson = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(rawJson);
-  } catch {
-    const match = rawJson.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse structured answer evaluation response from AI.');
-  }
+  return safeParseGeminiJson(rawJson, 'structured answer evaluation response from AI');
 }
 
 /**
@@ -734,13 +712,7 @@ Respond with ONLY valid JSON:
   });
 
   const rawJson = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(rawJson);
-  } catch {
-    const match = rawJson.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse formula numerical response from AI.');
-  }
+  return safeParseGeminiJson(rawJson, 'formula numerical response from AI');
 }
 
 export interface ExamQuestionCoachingRequest {
@@ -820,13 +792,7 @@ Return strictly valid JSON matching this schema:
   });
 
   const rawJson = response.text?.trim() || '{}';
-  try {
-    return JSON.parse(rawJson);
-  } catch {
-    const match = rawJson.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse coaching response from AI.');
-  }
+  return safeParseGeminiJson(rawJson, 'coaching response from AI');
 }
 
 /* ---------------- AI Viva-Voce & Technical Interview Simulator ---------------- */
@@ -936,7 +902,7 @@ Return STRICT JSON with schema:
       },
     });
     const raw = res.text?.trim() || '{}';
-    return JSON.parse(raw);
+    return safeParseGeminiJson(raw, 'Viva-Voce starter');
   } catch {
     const fallback = FALLBACK_VIVA_STARTERS[req.subjectOrLab] || FALLBACK_VIVA_STARTERS['Engineering Thermodynamics'];
     return {
@@ -1029,13 +995,7 @@ Return STRICT JSON matching:
   });
 
   const raw = res.text?.trim() || '{}';
-  try {
-    return JSON.parse(raw);
-  } catch {
-    const match = raw.match(/\{[\s\S]*\}/);
-    if (match) return JSON.parse(match[0]);
-    throw new Error('Failed to parse Viva-Voce evaluation from AI.');
-  }
+  return safeParseGeminiJson(raw, 'Viva-Voce evaluation from AI');
 }
 
 /**
@@ -1155,7 +1115,7 @@ Return STRICT JSON matching this schema:
       });
 
       const raw = res.text?.trim() || '{}';
-      const parsed = JSON.parse(raw);
+      const parsed = safeParseGeminiJson(raw, 'Exam Halving plan');
       if (Array.isArray(parsed.schedule) && parsed.schedule.length > 0) {
         schedule = parsed.schedule.map((day: any, idx: number) => {
           const plannedDate = new Date(now.getTime() + idx * 86400000).toISOString().slice(0, 10);
