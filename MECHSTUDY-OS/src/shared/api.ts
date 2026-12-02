@@ -15,7 +15,7 @@ import type {
   TemporaryScreenshotRecord, ReminderSettings, ReminderNotificationPayload, ReaderSettings,
   UserProfile, UserTrophy, TopicQuizResult, RtuPyq, GatePyq, ExamPaperRecord, IngestPyqResult,
   PyqIngestProgress, GateMistakeRecord, RtuEvaluationResult, DueRevisionTopic,
-  FlashcardItem, FlashcardSourceType, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
+  FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
   DocumentSyllabusLink, EmailSettings, ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
 } from './types';
@@ -242,6 +242,7 @@ export interface MechStudyApi {
     exportRtuPaper(paperId: number, savePath: string): Promise<string>;
     pickSavePath(defaultName?: string): Promise<string | null>;
     generateRtuPaper(subjectId: number, mode: 'END_SEM' | 'MT1' | 'MT2', selectedUnits?: number[]): Promise<ExamPaperRecord>;
+    listRtuPapers(): Promise<ExamPaperRecord[]>;
     getGateCbtPaper(mode?: 'STRICT_CBT' | 'PRACTICE'): Promise<ExamPaperRecord>;
   };
   exam: {
@@ -349,6 +350,7 @@ export interface MechStudyApi {
   flashcards: {
     list(filter?: {
       sourceType?: string;
+      deckMode?: FlashcardDeckMode;
       dueOnly?: boolean;
       subjectName?: string;
       examType?: string;
@@ -356,8 +358,13 @@ export interface MechStudyApi {
       unitNumber?: number;
       limit?: number;
     }): Promise<FlashcardItem[]>;
+    subjectSheets(filter: {
+      examType: 'RTU' | 'GATE';
+      semester?: number;
+    }): Promise<FlashcardSubjectSheet[]>;
     create(card: {
       source_type: string;
+      deck_mode?: FlashcardDeckMode;
       source_id?: string;
       title: string;
       front: string;
@@ -374,6 +381,13 @@ export interface MechStudyApi {
     syncMistakes(): Promise<number>;
     syncWeakTopics(): Promise<number>;
     generateSyllabusDeck(options: { examType: 'RTU' | 'GATE'; semester?: number; subjectName?: string; unitNumber?: number }): Promise<{ created: number; total: number }>;
+    generateSubjectSheets(options: {
+      examType: 'RTU' | 'GATE';
+      semester?: number;
+      subjectName: string;
+      unitNumber?: number;
+      useAi?: boolean;
+    }): Promise<{ conceptCreated: number; questionCreated: number; totalCreated: number; usedAi: boolean }>;
     completeSession(cardsReviewed: number): Promise<{ xpAwarded: number }>;
     exportAnki(params: {
       examType?: 'RTU' | 'GATE';
@@ -381,6 +395,7 @@ export interface MechStudyApi {
       subjectName?: string;
       unitNumber?: number;
       sourceType?: FlashcardSourceType;
+      deckMode?: FlashcardDeckMode;
       outPath: string;
     }): Promise<{ outPath: string; cardCount: number }>;
     pickAnkiPath(defaultName?: string): Promise<string | null>;

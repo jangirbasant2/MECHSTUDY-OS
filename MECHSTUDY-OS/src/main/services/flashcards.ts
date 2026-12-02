@@ -1,10 +1,17 @@
 import * as fs from 'node:fs';
 import { all, get, run } from '../db';
-import type { FlashcardItem, FlashcardSourceType } from '../../shared/types';
+import type {
+  FlashcardDeckMode,
+  FlashcardItem,
+  FlashcardSourceType,
+  FlashcardSubjectSheet,
+} from '../../shared/types';
 import { awardXp } from './gamification';
+import { generateSubjectFlashcardsWithGemini, getEffectiveApiKey } from './ai/gemini';
 
 export function listFlashcards(filter?: {
   sourceType?: FlashcardSourceType | 'ALL';
+  deckMode?: FlashcardDeckMode | 'ALL';
   dueOnly?: boolean;
   subjectName?: string;
   examType?: string;
@@ -18,6 +25,14 @@ export function listFlashcards(filter?: {
   if (filter?.sourceType && filter.sourceType !== 'ALL') {
     sql += ' AND source_type = ?';
     params.push(filter.sourceType);
+  }
+
+  if (filter?.deckMode && filter.deckMode !== 'ALL') {
+    if (filter.deckMode === 'QUESTION_REVISION') {
+      sql += " AND (deck_mode = 'QUESTION_REVISION' OR source_type IN ('GATE_MISTAKE', 'WEAK_TOPIC', 'SUBJECT_QUESTION'))";
+    } else {
+      sql += " AND (deck_mode = 'CONCEPT_REVISION' OR (deck_mode IS NULL AND source_type NOT IN ('GATE_MISTAKE', 'WEAK_TOPIC', 'SUBJECT_QUESTION')))";
+    }
   }
 
   if (filter?.dueOnly) {
@@ -56,6 +71,7 @@ export function listFlashcards(filter?: {
 
 export function createFlashcard(card: {
   source_type: FlashcardSourceType;
+  deck_mode?: FlashcardDeckMode;
   source_id?: string;
   title: string;
   front: string;
@@ -66,13 +82,22 @@ export function createFlashcard(card: {
   semester?: number;
   unit_number?: number;
 }): FlashcardItem {
+  const inferredDeckMode: FlashcardDeckMode =
+    card.deck_mode ||
+    (card.source_type === 'GATE_MISTAKE' ||
+    card.source_type === 'WEAK_TOPIC' ||
+    card.source_type === 'SUBJECT_QUESTION'
+      ? 'QUESTION_REVISION'
+      : 'CONCEPT_REVISION');
+
   const info = run(
     `INSERT INTO flashcards (
-      source_type, source_id, title, front, back, subject_name, topic_name,
+      source_type, deck_mode, source_id, title, front, back, subject_name, topic_name,
       exam_type, semester, unit_number,
       interval_days, ease_factor, repetitions, next_review_date, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2.5, 0, date('now'), datetime('now'), datetime('now'))`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2.5, 0, date('now'), datetime('now'), datetime('now'))`,
     card.source_type,
+    inferredDeckMode,
     card.source_id || null,
     card.title,
     card.front,
@@ -120,11 +145,6 @@ export function deleteFlashcard(id: number): boolean {
 
 /**
  * SuperMemo SM-2 interval calculator.
- * Ratings:
- * - 'again' (fail, reset to 1 day)
- * - 'hard' (shorter increase, lower ease)
- * - 'good' (standard spacing)
- * - 'easy' (bonus spacing, higher ease)
  */
 export function reviewFlashcard(
   id: number,
@@ -178,6 +198,67 @@ export function reviewFlashcard(
 }
 
 /**
+ * List saved Subject Flashcard Sheets (Concept Revision + Question Revision counts per subject).
+ */
+export function listSubjectFlashcardSheets(filter: {
+  examType: 'RTU' | 'GATE';
+  semester?: number;
+}): FlashcardSubjectSheet[] {
+  let sql = `
+    SELECT s.id as subjectId, s.name as subjectName, s.code as subjectCode,
+           s.semester as semester, v.exam_type as examType,
+           (SELECT COUNT(*) FROM units u WHERE u.subject_id = s.id) as unitCount
+    FROM subjects s
+    JOIN syllabus_versions v ON v.id = s.version_id
+    WHERE v.exam_type = ?
+      AND s.is_practical = 0
+      AND s.name NOT LIKE '%Technical Communication%'
+      AND COALESCE(s.code, '') NOT IN ('3ME1-02', '4ME1-02')
+  `;
+  const params: any[] = [filter.examType];
+
+  if (filter.examType === 'RTU' && filter.semester && filter.semester > 0) {
+    sql += ' AND s.semester = ?';
+    params.push(filter.semester);
+  }
+
+  sql += ' ORDER BY s.semester ASC, s.sort_order ASC';
+  const subjects = all<any>(sql, ...params);
+
+  return subjects.map((subj) => {
+    const counts = get<{
+      conceptCount: number;
+      questionCount: number;
+      dueCount: number;
+      lastUpdated: string | null;
+    }>(
+      `SELECT
+         COALESCE(SUM(CASE WHEN deck_mode = 'CONCEPT_REVISION' OR (deck_mode IS NULL AND source_type NOT IN ('GATE_MISTAKE', 'WEAK_TOPIC', 'SUBJECT_QUESTION')) THEN 1 ELSE 0 END), 0) as conceptCount,
+         COALESCE(SUM(CASE WHEN deck_mode = 'QUESTION_REVISION' OR source_type IN ('GATE_MISTAKE', 'WEAK_TOPIC', 'SUBJECT_QUESTION') THEN 1 ELSE 0 END), 0) as questionCount,
+         COALESCE(SUM(CASE WHEN next_review_date <= date('now') THEN 1 ELSE 0 END), 0) as dueCount,
+         MAX(updated_at) as lastUpdated
+       FROM flashcards
+       WHERE subject_name = ? AND (exam_type = ? OR exam_type IS NULL)`,
+      subj.subjectName,
+      filter.examType
+    );
+
+    return {
+      subjectId: subj.subjectId,
+      subjectName: subj.subjectName,
+      subjectCode: subj.subjectCode || null,
+      semester: subj.semester ?? null,
+      examType: filter.examType,
+      unitCount: Number(subj.unitCount || 0),
+      conceptCount: Number(counts?.conceptCount || 0),
+      questionCount: Number(counts?.questionCount || 0),
+      dueCount: Number(counts?.dueCount || 0),
+      lastUpdated: counts?.lastUpdated || null,
+    };
+  });
+}
+
+/**
  * Sync cards automatically from gate_mistakes notebook.
  */
 export function autoSyncMistakeFlashcards(): number {
@@ -208,12 +289,14 @@ export function autoSyncMistakeFlashcards(): number {
 
     createFlashcard({
       source_type: 'GATE_MISTAKE',
+      deck_mode: 'QUESTION_REVISION',
       source_id: String(m.id),
       title,
       front,
       back,
       subject_name: m.subject_name || 'GATE Mechanical',
       topic_name: m.section || 'GATE Revision',
+      exam_type: 'GATE',
     });
     created++;
   }
@@ -226,7 +309,7 @@ export function autoSyncMistakeFlashcards(): number {
  */
 export function autoSyncWeakTopicFlashcards(): number {
   const weakQuizzes = all<any>(
-    `SELECT tq.*, t.title as topic_title, s.name as subject_name
+    `SELECT tq.*, t.title as topic_title, s.name as subject_name, s.semester, u.number as unit_number, tq.exam_track
      FROM topic_quizzes tq
      JOIN topics t ON t.id = tq.topic_id
      JOIN units u ON u.id = t.unit_id
@@ -239,32 +322,312 @@ export function autoSyncWeakTopicFlashcards(): number {
 
   let created = 0;
   for (const q of weakQuizzes) {
-    const title = `[Mastery Gap] ${q.topic_title}`;
-    let front = `Concept Check: ${q.question_text}`;
+    const title = `[Mastery Check] ${q.topic_title}`;
+    let front = `${q.question_text}`;
     if (q.options_json) {
       try {
         const opts = JSON.parse(q.options_json);
         if (Array.isArray(opts) && opts.length > 0) {
-          front += '\n\n' + opts.map((o: string, idx: number) => `• ${o}`).join('\n');
+          front += '\n\n' + opts.map((o: string, idx: number) => `(${String.fromCharCode(65 + idx)}) ${o}`).join('\n');
         }
       } catch { /* ignore */ }
     }
 
-    const back = `**Correct Key:** ${q.correct_answer}\n\n**Explanation:**\n${q.explanation || 'Review topic notes.'}`;
+    const back = `**Correct Answer:** ${q.correct_answer}\n\n**Explanation:**\n${q.explanation || 'Review topic notes.'}`;
 
     createFlashcard({
       source_type: 'WEAK_TOPIC',
+      deck_mode: 'QUESTION_REVISION',
       source_id: String(q.id),
       title,
       front,
       back,
       subject_name: q.subject_name,
       topic_name: q.topic_title,
+      exam_type: q.exam_track || 'RTU',
+      semester: q.semester,
+      unit_number: q.unit_number,
     });
     created++;
   }
 
   return created;
+}
+
+/**
+ * Generate & save DUAL flashcard sheets for a particular subject:
+ * - Sheet 1 (CONCEPT_REVISION): Core theory, formulas, assumptions & exam pitfalls
+ * - Sheet 2 (QUESTION_REVISION): Subject PYQs, practice problems & active-recall questions
+ */
+export async function generateSubjectFlashcardSheets(options: {
+  examType: 'RTU' | 'GATE';
+  semester?: number;
+  subjectName: string;
+  unitNumber?: number;
+  useAi?: boolean;
+}): Promise<{ conceptCreated: number; questionCreated: number; totalCreated: number; usedAi: boolean }> {
+  const cleanSubject = (options.subjectName || '').trim();
+  if (!cleanSubject || cleanSubject.toLowerCase().includes('technical communication')) {
+    throw new Error('Select a valid Mechanical Engineering subject to generate flashcard sheets.');
+  }
+
+  let sql = `
+    SELECT t.id as topic_id, t.title as topic_title, t.description as topic_desc,
+           u.number as unit_number, u.title as unit_title,
+           s.id as subject_id, s.name as subject_name, s.code as subject_code, s.semester,
+           v.exam_type
+    FROM topics t
+    JOIN units u ON u.id = t.unit_id
+    JOIN subjects s ON s.id = u.subject_id
+    JOIN syllabus_versions v ON v.id = s.version_id
+    WHERE v.exam_type = ?
+      AND s.name = ?
+      AND s.is_practical = 0
+      AND s.name NOT LIKE '%Technical Communication%'
+  `;
+  const params: any[] = [options.examType, cleanSubject];
+  if (options.examType === 'RTU' && options.semester && options.semester > 0) {
+    sql += ' AND s.semester = ?';
+    params.push(options.semester);
+  }
+  if (options.unitNumber && options.unitNumber > 0) {
+    sql += ' AND u.number = ?';
+    params.push(options.unitNumber);
+  }
+  sql += ' ORDER BY u.number ASC, t.sort_order ASC';
+
+  const topicRows = all<any>(sql, ...params);
+  if (topicRows.length === 0) {
+    throw new Error(`No syllabus topics found for "${cleanSubject}" under ${options.examType}.`);
+  }
+
+  const subjectMeta = topicRows[0];
+  let conceptCreated = 0;
+  let questionCreated = 0;
+  let usedAi = false;
+
+  // Group into units for AI generation
+  const unitsMap = new Map<number, { unitNumber: number; title: string; topics: string[] }>();
+  for (const r of topicRows) {
+    if (!unitsMap.has(r.unit_number)) {
+      unitsMap.set(r.unit_number, { unitNumber: r.unit_number, title: r.unit_title, topics: [] });
+    }
+    unitsMap.get(r.unit_number)!.topics.push(r.topic_title);
+  }
+
+  // 1. If Gemini API key is available, generate rich Concept & Question Revision cards
+  const hasApiKey = Boolean(getEffectiveApiKey());
+  if (options.useAi !== false && hasApiKey) {
+    try {
+      const aiDecks = await generateSubjectFlashcardsWithGemini(
+        cleanSubject,
+        options.examType,
+        Array.from(unitsMap.values()),
+        6
+      );
+      usedAi = true;
+
+      aiDecks.conceptCards.forEach((c, idx) => {
+        const srcId = `ai_c_${options.examType}_${subjectMeta.subject_id}_${c.unitNumber || 1}_${c.title.slice(0, 40)}_${idx}`;
+        const exists = get<{ id: number }>(
+          "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_CONCEPT' AND subject_name = ? AND title = ?",
+          cleanSubject,
+          c.title
+        );
+        if (!exists && c.front?.trim() && c.back?.trim()) {
+          createFlashcard({
+            source_type: 'SUBJECT_CONCEPT',
+            deck_mode: 'CONCEPT_REVISION',
+            source_id: srcId,
+            title: c.title || `${cleanSubject} Concept`,
+            front: c.front,
+            back: c.back,
+            subject_name: cleanSubject,
+            topic_name: c.topic || unitsMap.get(c.unitNumber)?.title || cleanSubject,
+            exam_type: options.examType,
+            semester: subjectMeta.semester,
+            unit_number: c.unitNumber || 1,
+          });
+          conceptCreated++;
+        }
+      });
+
+      aiDecks.questionCards.forEach((q, idx) => {
+        const srcId = `ai_q_${options.examType}_${subjectMeta.subject_id}_${q.unitNumber || 1}_${q.title.slice(0, 40)}_${idx}`;
+        const exists = get<{ id: number }>(
+          "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_QUESTION' AND subject_name = ? AND title = ?",
+          cleanSubject,
+          q.title
+        );
+        if (!exists && q.front?.trim() && q.back?.trim()) {
+          createFlashcard({
+            source_type: 'SUBJECT_QUESTION',
+            deck_mode: 'QUESTION_REVISION',
+            source_id: srcId,
+            title: q.title || `${cleanSubject} Question`,
+            front: q.front,
+            back: q.back,
+            subject_name: cleanSubject,
+            topic_name: q.topic || unitsMap.get(q.unitNumber)?.title || cleanSubject,
+            exam_type: options.examType,
+            semester: subjectMeta.semester,
+            unit_number: q.unitNumber || 1,
+          });
+          questionCreated++;
+        }
+      });
+    } catch (err) {
+      console.warn('[flashcards] AI dual-sheet generation fallback to local syllabus/PYQs:', err);
+    }
+  }
+
+  // 2. Always guarantee Concept Revision cards from verified syllabus units/topics (offline-ready)
+  for (const t of topicRows.slice(0, 12)) {
+    const existing = get<{ id: number }>(
+      "SELECT id FROM flashcards WHERE (source_type = 'SYLLABUS_TOPIC' OR source_type = 'SUBJECT_CONCEPT') AND source_id = ?",
+      String(t.topic_id)
+    );
+    if (existing) continue;
+
+    const title = `Unit ${t.unit_number} · ${t.topic_title}`;
+    const front = `**${t.topic_title}**\n\n*${t.subject_name} · Unit ${t.unit_number}: ${t.unit_title}*\n\nRecall the core principle, governing relation, and key assumptions for **${t.topic_title}**.`;
+    const back = t.topic_desc
+      ? `**Revision Summary:**\n${t.topic_desc}\n\n**Exam Checklist:**\n- State governing formula and SI units clearly.\n- Verify boundary / steady-state assumptions before applying.`
+      : `**Key Revision Notes (${t.unit_title}):**\n- Review definitions, governing equations, and standard sign conventions for **${t.topic_title}**.\n- Check SI unit conversions before solving numericals.`;
+
+    createFlashcard({
+      source_type: 'SYLLABUS_TOPIC',
+      deck_mode: 'CONCEPT_REVISION',
+      source_id: String(t.topic_id),
+      title,
+      front,
+      back,
+      subject_name: t.subject_name,
+      topic_name: t.topic_title,
+      exam_type: t.exam_type,
+      semester: t.semester,
+      unit_number: t.unit_number,
+    });
+    conceptCreated++;
+  }
+
+  // 3. Populate Question Revision cards from local RTU PYQs / GATE PYQs / Practice Questions
+  const dbQuestions = all<any>(
+    `SELECT id, text, type, options_json, answer, solution, topic_id
+     FROM questions
+     WHERE subject_id = ?
+     ORDER BY id DESC
+     LIMIT 10`,
+    subjectMeta.subject_id
+  );
+  for (const q of dbQuestions) {
+    const srcId = `bank_q_${q.id}`;
+    const exists = get<{ id: number }>(
+      "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_QUESTION' AND source_id = ?",
+      srcId
+    );
+    if (exists) continue;
+
+    let front = q.text;
+    if (q.options_json) {
+      try {
+        const opts = JSON.parse(q.options_json);
+        if (Array.isArray(opts) && opts.length > 0) {
+          front += '\n\n' + opts.map((o: string, idx: number) => `(${String.fromCharCode(65 + idx)}) ${o}`).join('\n');
+        }
+      } catch { /* ignore */ }
+    }
+    const back = `**Answer:** ${q.answer || 'See solution'}\n\n${q.solution || 'Work through governing equations step-by-step.'}`;
+
+    createFlashcard({
+      source_type: 'SUBJECT_QUESTION',
+      deck_mode: 'QUESTION_REVISION',
+      source_id: srcId,
+      title: `[${(q.type || 'PYQ').toUpperCase()}] ${cleanSubject} Q#${q.id}`,
+      front,
+      back,
+      subject_name: cleanSubject,
+      topic_name: cleanSubject,
+      exam_type: options.examType,
+      semester: subjectMeta.semester,
+      unit_number: options.unitNumber ?? 1,
+    });
+    questionCreated++;
+  }
+
+  // Also pull RTU PYQs for this subject if RTU
+  const rtuPyqs = all<any>(
+    `SELECT id, part, year, question_number, question_text, marks, unit_number, model_solution
+     FROM rtu_pyqs
+     WHERE subject_id = ? OR subject_name LIKE ?
+     ORDER BY year DESC
+     LIMIT 8`,
+    subjectMeta.subject_id,
+    `%${cleanSubject}%`
+  );
+  for (const pq of rtuPyqs) {
+    const srcId = `rtu_pyq_${pq.id}`;
+    const exists = get<{ id: number }>(
+      "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_QUESTION' AND source_id = ?",
+      srcId
+    );
+    if (exists) continue;
+
+    createFlashcard({
+      source_type: 'SUBJECT_QUESTION',
+      deck_mode: 'QUESTION_REVISION',
+      source_id: srcId,
+      title: `[RTU ${pq.year || 'PYQ'} · ${pq.part || 'Exam'} · ${pq.marks || 4}M] Q${pq.question_number || pq.id}`,
+      front: `${pq.question_text}\n\n*(${pq.marks || 4} Marks — Practice solving step-by-step before flipping)*`,
+      back: pq.model_solution || '**Model Approach:**\n1. Write given data in SI units.\n2. State governing formula & assumptions.\n3. Show step-by-step substitution and box final units.',
+      subject_name: cleanSubject,
+      topic_name: `Unit ${pq.unit_number || 1}`,
+      exam_type: 'RTU',
+      semester: subjectMeta.semester,
+      unit_number: pq.unit_number || 1,
+    });
+    questionCreated++;
+  }
+
+  // Ensure Question Revision sheet ALWAYS has topic-based revision questions even if local PYQ tables are empty
+  const existingQCount = get<{ c: number }>(
+    "SELECT COUNT(*) as c FROM flashcards WHERE subject_name = ? AND (deck_mode = 'QUESTION_REVISION' OR source_type IN ('SUBJECT_QUESTION', 'GATE_MISTAKE', 'WEAK_TOPIC'))",
+    cleanSubject
+  )?.c ?? 0;
+
+  if (existingQCount === 0) {
+    for (const unit of Array.from(unitsMap.values()).slice(0, 5)) {
+      const sampleTopic = unit.topics[0] || unit.title;
+      const srcId = `unit_q_${options.examType}_${subjectMeta.subject_id}_u${unit.unitNumber}`;
+      const exists = get<{ id: number }>(
+        "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_QUESTION' AND source_id = ?",
+        srcId
+      );
+      if (exists) continue;
+
+      createFlashcard({
+        source_type: 'SUBJECT_QUESTION',
+        deck_mode: 'QUESTION_REVISION',
+        source_id: srcId,
+        title: `[Unit ${unit.unitNumber} Exam Question] ${sampleTopic}`,
+        front: `**Exam Revision Question (${unit.title}):**\n\nDerive the governing relationship and solve a standard problem on **${sampleTopic}**. Clearly state two key assumptions and SI units.`,
+        back: `**Expected Exam Solution Structure:**\n1. **Diagram & Setup:** Draw labeled schematic / control volume / free-body diagram.\n2. **Governing Equation:** Write the fundamental law for **${sampleTopic}** with variable definitions.\n3. **Assumptions & Traps:** Verify boundary conditions and check SI units before final calculation.`,
+        subject_name: cleanSubject,
+        topic_name: sampleTopic,
+        exam_type: options.examType,
+        semester: subjectMeta.semester,
+        unit_number: unit.unitNumber,
+      });
+      questionCreated++;
+    }
+  }
+
+  return {
+    conceptCreated,
+    questionCreated,
+    totalCreated: conceptCreated + questionCreated,
+    usedAi,
+  };
 }
 
 /**
@@ -279,7 +642,7 @@ export function completeFlashcardSession(cardsReviewed: number): { xpAwarded: nu
 }
 
 /**
- * Automatically create flashcards across all chapters, units, and topics for RTU and GATE syllabi.
+ * Legacy syllabus deck generator — populates Concept Revision sheet cleanly.
  */
 export function generateSyllabusDeck(options: {
   examType: 'RTU' | 'GATE';
@@ -323,7 +686,6 @@ export function generateSyllabusDeck(options: {
   let created = 0;
 
   for (const t of topics) {
-    // Check if card already exists for this topic
     const existing = get<{ id: number }>(
       "SELECT id FROM flashcards WHERE source_type = 'SYLLABUS_TOPIC' AND source_id = ?",
       String(t.topic_id)
@@ -331,12 +693,13 @@ export function generateSyllabusDeck(options: {
     if (existing) continue;
 
     const title = `[${t.subject_code || t.subject_name} · Unit ${t.unit_number}] ${t.topic_title}`;
-    const front = `### ${t.topic_title}\n\n**Subject:** ${t.subject_name} (${t.exam_type}${t.semester ? ` Sem ${t.semester}` : ''})\n**Unit ${t.unit_number}:** ${t.unit_title}\n\n**Active Recall Challenge:**\nExplain the foundational physical mechanism, governing mathematical formula ($KaTeX$), and critical engineering assumptions behind **${t.topic_title}**.`;
+    const front = `**${t.topic_title}**\n\n*${t.subject_name} (${t.exam_type}${t.semester ? ` Sem ${t.semester}` : ''}) · Unit ${t.unit_number}: ${t.unit_title}*\n\nRecall the core concept, governing formula, and engineering assumptions.`;
 
-    const back = `**Key Concept & Physical Meaning:**\n${t.topic_desc || `${t.topic_title} establishes the relationship between governing system parameters and thermodynamic/mechanical boundary conditions in ${t.subject_name}.`}\n\n**Governing Mathematical Principles:**\n- Verify governing variables, boundary limits, and SI unit conventions.\n- Ensure appropriate sign convention for work, heat, stresses, or acceleration.\n\n**Exam Pitfall / Unit Traps:**\nWatch out for standard trap conversions (e.g., $MPa \\leftrightarrow kPa$, Celsius $\\leftrightarrow$ Kelvin, or diameter vs radius in moment of inertia calculations).`;
+    const back = `${t.topic_desc || `Core physical mechanism and governing equations for **${t.topic_title}** in ${t.subject_name}.`}\n\n**Exam Checklist:**\n- Check boundary conditions and sign conventions.\n- Verify SI units (e.g., MPa vs kPa, K vs °C).`;
 
     createFlashcard({
       source_type: 'SYLLABUS_TOPIC',
+      deck_mode: 'CONCEPT_REVISION',
       source_id: String(t.topic_id),
       title,
       front,
@@ -362,6 +725,7 @@ export async function exportAnkiDeck(opts: {
   subjectName?: string;
   unitNumber?: number;
   sourceType?: FlashcardSourceType;
+  deckMode?: FlashcardDeckMode;
   outPath: string;
 }): Promise<{ outPath: string; cardCount: number }> {
   const cards = listFlashcards({
@@ -370,6 +734,7 @@ export async function exportAnkiDeck(opts: {
     subjectName: opts.subjectName,
     unitNumber: opts.unitNumber,
     sourceType: opts.sourceType,
+    deckMode: opts.deckMode,
   });
 
   const formatAnkiMath = (text: string): string => {
@@ -398,7 +763,7 @@ export async function exportAnkiDeck(opts: {
       c.exam_type || 'MECHSTUDY',
       c.semester ? `Sem_${c.semester}` : null,
       c.unit_number ? `Unit_${c.unit_number}` : null,
-      c.source_type,
+      c.deck_mode || c.source_type,
     ].filter(Boolean).join(' ');
 
     lines.push(`${front}\t${back}\t${deck}\t${tags}`);

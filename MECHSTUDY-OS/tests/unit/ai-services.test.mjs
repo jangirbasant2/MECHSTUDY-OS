@@ -428,3 +428,34 @@ test('safeParseGeminiJson repairs unescaped LaTeX backslashes, trailing commas, 
   assert.ok(parsed.sections[0].questions[0].solution.includes('\\beta-function'));
   assert.ok(parsed.sections[0].questions[0].solution.includes('\nApply \\text{Simpson} rule.'));
 });
+
+test('Migration 17 adds deck_mode for dual Concept Revision and Question Revision subject flashcard sheets', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  for (const m of MIGRATIONS) db.exec(m.sql);
+
+  const cols = db.prepare('PRAGMA table_info(flashcards)').all().map(c => c.name);
+  assert.ok(cols.includes('deck_mode'), 'flashcards table must include deck_mode column');
+
+  // Seed Concept Revision card and Question Revision card for a subject
+  db.prepare(`
+    INSERT INTO flashcards (source_type, deck_mode, title, front, back, subject_name, exam_type, semester, unit_number)
+    VALUES ('SUBJECT_CONCEPT', 'CONCEPT_REVISION', 'First Law Formula', 'State First Law for Closed System', '$$Q - W = \\Delta U$$', 'Engineering Thermodynamics', 'RTU', 3, 1)
+  `).run();
+
+  db.prepare(`
+    INSERT INTO flashcards (source_type, deck_mode, title, front, back, subject_name, exam_type, semester, unit_number)
+    VALUES ('SUBJECT_QUESTION', 'QUESTION_REVISION', 'Cycle Work Question', 'If Q = 50 kJ and dU = 20 kJ, find W.', 'W = 30 kJ', 'Engineering Thermodynamics', 'RTU', 3, 1)
+  `).run();
+
+  const summary = db.prepare(`
+    SELECT
+      SUM(CASE WHEN deck_mode = 'CONCEPT_REVISION' THEN 1 ELSE 0 END) as conceptCount,
+      SUM(CASE WHEN deck_mode = 'QUESTION_REVISION' THEN 1 ELSE 0 END) as questionCount
+    FROM flashcards
+    WHERE subject_name = 'Engineering Thermodynamics'
+  `).get();
+
+  assert.equal(summary.conceptCount, 1);
+  assert.equal(summary.questionCount, 1);
+});

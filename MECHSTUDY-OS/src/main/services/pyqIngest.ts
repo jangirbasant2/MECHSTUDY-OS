@@ -717,6 +717,18 @@ export async function createRtuExamPaper(
   };
 }
 
+export function listRtuExamPapers(limit = 20): ExamPaperRecord[] {
+  return getDb()
+    .prepare(
+      `SELECT id, exam_type, title, subject_id, config_json, questions_json, duration_minutes, total_marks, created_at
+       FROM exam_papers
+       WHERE exam_type LIKE 'RTU_%'
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(limit) as unknown as ExamPaperRecord[];
+}
+
 export function getGateCbtPaper(mode: 'STRICT_CBT' | 'PRACTICE' = 'STRICT_CBT'): ExamPaperRecord {
   // Query questions from gate_pyqs or questions table
   let pyqs = (getDb().prepare(`

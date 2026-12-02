@@ -942,12 +942,14 @@ export interface DueRevisionTopic {
   lastReviewedAt: string | null;
 }
 
-export type FlashcardSourceType = 'NOTE' | 'HIGHLIGHT' | 'GATE_MISTAKE' | 'WEAK_TOPIC' | 'CUSTOM' | 'SYLLABUS_TOPIC';
+export type FlashcardSourceType = 'NOTE' | 'HIGHLIGHT' | 'GATE_MISTAKE' | 'WEAK_TOPIC' | 'CUSTOM' | 'SYLLABUS_TOPIC' | 'SUBJECT_CONCEPT' | 'SUBJECT_QUESTION';
+export type FlashcardDeckMode = 'CONCEPT_REVISION' | 'QUESTION_REVISION';
 
 export interface FlashcardItem {
   id: number;
   source_type: FlashcardSourceType;
   source_id?: string | null;
+  deck_mode?: FlashcardDeckMode;
   title: string;
   front: string;
   back: string;
@@ -963,6 +965,19 @@ export interface FlashcardItem {
   last_reviewed_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface FlashcardSubjectSheet {
+  subjectId: number;
+  subjectName: string;
+  subjectCode: string | null;
+  semester: number | null;
+  examType: 'RTU' | 'GATE';
+  unitCount: number;
+  conceptCount: number;
+  questionCount: number;
+  dueCount: number;
+  lastUpdated: string | null;
 }
 
 export interface FormulaPracticeNumerical {

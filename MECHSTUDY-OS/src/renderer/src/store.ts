@@ -51,6 +51,7 @@ interface AppState {
   splitPage: number | null;
   activeExamMode: 'RTU' | 'GATE' | 'IIT';
   pendingTopicId: number | null;
+  pendingPracticeSubject: string | null;
   quickNote: { open: boolean; documentId?: number; page?: number } | null;
   timer: TimerState;
   toasts: Toast[];
@@ -77,6 +78,8 @@ interface AppState {
   openDocument(id: number, page?: number): void;
   openTopic(topicId: number, examType: 'GATE' | 'IIT' | 'RTU'): void;
   clearPendingTopic(): void;
+  openPracticeForSubject(subjectName: string): void;
+  clearPendingPracticeSubject(): void;
 
   toggleSidebar(): void;
   setSidebarVisible(v: boolean): void;
@@ -175,6 +178,7 @@ export const useApp = create<AppState>((set, get) => ({
   splitPage: null,
   activeExamMode: read<'RTU' | 'GATE' | 'IIT'>(LS.activeExamMode, 'RTU'),
   pendingTopicId: null,
+  pendingPracticeSubject: null,
   quickNote: null,
   timer: read<TimerState>(LS.timer, defaultTimer),
   toasts: [],
@@ -295,6 +299,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   clearPendingTopic() {
     set({ pendingTopicId: null });
+  },
+
+  openPracticeForSubject(subjectName) {
+    write(LS.page, 'practice');
+    set({ pendingPracticeSubject: subjectName, page: 'practice', paletteOpen: false, readerFocus: false });
+  },
+
+  clearPendingPracticeSubject() {
+    set({ pendingPracticeSubject: null });
   },
 
   toggleSidebar() {

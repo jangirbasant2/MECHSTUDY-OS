@@ -98,11 +98,11 @@ import {
 import {
   listFlashcards, createFlashcard, updateFlashcard, deleteFlashcard, reviewFlashcard,
   autoSyncMistakeFlashcards, autoSyncWeakTopicFlashcards, completeFlashcardSession,
-  generateSyllabusDeck, exportAnkiDeck
+  generateSyllabusDeck, generateSubjectFlashcardSheets, listSubjectFlashcardSheets, exportAnkiDeck
 } from './services/flashcards';
 import { manualLinkDocument, autoMatchAllDocuments, getDocumentSyllabusLinks } from './services/syllabusMatcher';
 import {
-  ingestPyqPdf, ingestPyqDirectory, getRtuPyqList, getGatePyqList, createRtuExamPaper, getGateCbtPaper,
+  ingestPyqPdf, ingestPyqDirectory, getRtuPyqList, getGatePyqList, createRtuExamPaper, listRtuExamPapers, getGateCbtPaper,
   updateRtuPyq, deleteRtuPyq, updateGatePyq, deleteGatePyq,
   recordGateMistakes, getGateMistakes, updateGateMistake, deleteGateMistake,
   evaluateRtuAnswers, exportRtuPaper
@@ -884,6 +884,7 @@ export function registerIpc(): void {
   handle('pyq:generateRtuPaper', ({ subjectId, mode, selectedUnits }) =>
     createRtuExamPaper(Number(subjectId), mode, selectedUnits)
   );
+  handle('pyq:listRtuPapers', () => listRtuExamPapers());
   handle('pyq:getGateCbtPaper', ({ mode }) => getGateCbtPaper(mode));
 
   /* ---------------- Formula Practice Numericals ---------------- */
@@ -897,6 +898,7 @@ export function registerIpc(): void {
 
   /* ---------------- Flashcards & Active Recall ---------------- */
   handle('flashcard:list', (filter) => listFlashcards(filter));
+  handle('flashcard:subjectSheets', (filter) => listSubjectFlashcardSheets(filter ?? { examType: 'RTU' }));
   handle('flashcard:create', (card) => createFlashcard(card));
   handle('flashcard:update', ({ id, patch }) => updateFlashcard(Number(id), patch));
   handle('flashcard:delete', ({ id }) => deleteFlashcard(Number(id)));
@@ -904,6 +906,7 @@ export function registerIpc(): void {
   handle('flashcard:syncMistakes', () => autoSyncMistakeFlashcards());
   handle('flashcard:syncWeakTopics', () => autoSyncWeakTopicFlashcards());
   handle('flashcard:generateSyllabusDeck', (options) => generateSyllabusDeck(options ?? { examType: 'RTU' }));
+  handle('flashcard:generateSubjectSheets', (options) => generateSubjectFlashcardSheets(options));
   handle('flashcard:completeSession', ({ cardsReviewed }) => completeFlashcardSession(Number(cardsReviewed)));
   handle('flashcard:exportAnki', (opts) => exportAnkiDeck(opts));
   handle('flashcard:pickAnkiPath', async ({ defaultName }) => {

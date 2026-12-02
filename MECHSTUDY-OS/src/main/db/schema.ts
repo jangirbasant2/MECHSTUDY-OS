@@ -917,5 +917,14 @@ VALUES ('MECH-2026-LIFETIME-GOLD', 'lifetime_notes', 0, 'Welcome Gift - Full Han
 INSERT OR IGNORE INTO license_keys (key_code, license_type, is_redeemed, note)
 VALUES ('MECH-SEM3-TOPPER-PASS', 'lifetime_notes', 0, 'RTU Sem 3 Batch Topper Promo');
 `
+  },
+  {
+    version: 17,
+    name: 'flashcard_dual_sheets',
+    sql: `
+ALTER TABLE flashcards ADD COLUMN deck_mode TEXT NOT NULL DEFAULT 'CONCEPT_REVISION';
+CREATE INDEX IF NOT EXISTS idx_flashcards_deck_mode ON flashcards(deck_mode);
+UPDATE flashcards SET deck_mode = 'QUESTION_REVISION' WHERE source_type IN ('GATE_MISTAKE', 'WEAK_TOPIC');
+`
   }
 ];

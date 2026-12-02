@@ -50,6 +50,8 @@ export function PracticePage() {
   const openTopic = useApp(s => s.openTopic);
   const activeExamMode = useApp(s => s.activeExamMode);
   const pyqVersion = useApp(s => s.pyqVersion);
+  const pendingPracticeSubject = useApp(s => s.pendingPracticeSubject);
+  const clearPendingPracticeSubject = useApp(s => s.clearPendingPracticeSubject);
 
   const [tab, setTab] = React.useState<Tab>('practice');
   const [loading, setLoading] = React.useState(true);
@@ -92,12 +94,27 @@ export function PracticePage() {
       setStats(st);
       setSubjects(subs);
       setTree(tr);
+
+      if (pendingPracticeSubject) {
+        const needle = pendingPracticeSubject.toLowerCase();
+        const match = subs.find(s =>
+          s.name.toLowerCase() === needle ||
+          s.name.toLowerCase().includes(needle) ||
+          needle.includes(s.name.toLowerCase().replace(/^section \d+:\s*/i, ''))
+        );
+        if (match) {
+          setSubjectFilter(match.id);
+        } else {
+          setQ(pendingPracticeSubject);
+        }
+        clearPendingPracticeSubject();
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [subjectFilter, typeFilter, q, activeExamMode]);
+  }, [subjectFilter, typeFilter, q, activeExamMode, pendingPracticeSubject, clearPendingPracticeSubject]);
 
   React.useEffect(() => {
     const id = window.setTimeout(() => { void load(); }, q ? 220 : 0);

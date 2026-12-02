@@ -1,4 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import {
   FileText, Sparkles, CheckCircle2, Award, Calendar, BookOpen, Loader2,
   ChevronDown, ChevronRight, Eye, EyeOff, Printer, Download, ArrowRight,
@@ -32,6 +36,7 @@ export function RtuExamEngine() {
   const [generating, setGenerating] = useState(false);
   const [activePaperRecord, setActivePaperRecord] = useState<ExamPaperRecord | null>(null);
   const [activePaper, setActivePaper] = useState<any | null>(null);
+  const [savedPapers, setSavedPapers] = useState<ExamPaperRecord[]>([]);
   const [showSolutions, setShowSolutions] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
 
@@ -65,6 +70,15 @@ export function RtuExamEngine() {
     return () => clearInterval(interval);
   }, [timerActive, timerPaused, toast]);
 
+  const refreshSavedPapers = React.useCallback(async () => {
+    try {
+      const list = await api.pyq.listRtuPapers();
+      setSavedPapers(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     let alive = true;
     api.syllabus.subjects('RTU')
@@ -76,9 +90,27 @@ export function RtuExamEngine() {
       })
       .catch(() => {})
       .finally(() => { if (alive) setLoadingSubjects(false); });
+    void refreshSavedPapers();
 
     return () => { alive = false; };
-  }, []);
+  }, [refreshSavedPapers]);
+
+  const openSavedPaper = (rec: ExamPaperRecord) => {
+    try {
+      const parsed = JSON.parse(rec.questions_json);
+      setActivePaperRecord(rec);
+      setActivePaper(parsed);
+      setEvaluationResult(null);
+      const dur = (rec.duration_minutes || 90) * 60;
+      setSecondsRemaining(dur);
+      setTotalDurationSeconds(dur);
+      setTimerActive(false);
+      setTimerPaused(false);
+      setShowSolutions(false);
+    } catch {
+      toast('Could not open saved paper.', 'error');
+    }
+  };
 
   const toggleUnit = (u: number) => {
     if (selectedUnits.includes(u)) {
@@ -108,6 +140,7 @@ export function RtuExamEngine() {
       setTotalDurationSeconds(dur);
       setTimerActive(false);
       setTimerPaused(false);
+      void refreshSavedPapers();
       toast(`Generated ${subMode === 'END_SEM' ? 'End-Sem Predicted Paper (3 Hours)' : `${subMode} (1 Hour)`} successfully!`, 'success');
     } catch (e: any) {
       toast(`Paper generation failed: ${e?.message}`, 'error');
@@ -305,6 +338,46 @@ export function RtuExamEngine() {
         </div>
       </div>
 
+      {/* Saved Generated Papers Bar */}
+      {savedPapers.length > 0 && (
+        <div
+          className="rounded-2xl border p-4 space-y-2.5"
+          style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}
+        >
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--color-text)' }}>
+              <FileText size={14} className="text-blue-400" />
+              <span>Saved RTU Papers ({savedPapers.length})</span>
+            </span>
+            <span className="text-[11px]" style={{ color: 'var(--color-faint)' }}>
+              Click any paper to reopen or export PDF
+            </span>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {savedPapers.slice(0, 8).map(p => {
+              const isOpen = activePaperRecord?.id === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => openSavedPaper(p)}
+                  className={`shrink-0 rounded-xl border px-3 py-2 text-left text-xs transition-all ${
+                    isOpen
+                      ? 'border-blue-500 bg-blue-500/10 text-blue-300'
+                      : 'border-[var(--color-border)] bg-[var(--color-panel2)] hover:border-[var(--color-accent)] text-[var(--color-text)]'
+                  }`}
+                >
+                  <div className="font-semibold truncate max-w-[220px]">{p.title}</div>
+                  <div className="mt-0.5 text-[10px]" style={{ color: 'var(--color-muted)' }}>
+                    {p.exam_type.replace('RTU_', '')} · {p.total_marks} Marks · {p.duration_minutes}m
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Generated RTU Paper Display */}
       {activePaper && (
         <div className="rounded-2xl border p-6 space-y-6 shadow-sm" style={{ background: 'var(--color-panel)', borderColor: 'var(--color-border)' }}>
@@ -453,10 +526,12 @@ export function RtuExamEngine() {
                         <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-xs font-bold text-blue-400 shrink-0">
                           Q{q.number || qIdx + 1}
                         </span>
-                        <div className="space-y-1">
-                          <p className="text-xs font-medium text-[var(--color-text)] leading-relaxed whitespace-pre-wrap">
-                            {q.text}
-                          </p>
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="markdown text-xs font-medium text-[var(--color-text)] leading-relaxed">
+                            <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
+                              {q.text || ''}
+                            </ReactMarkdown>
+                          </div>
                           {q.unit && (
                             <span className="inline-block text-[10px] text-[var(--color-faint)]">
                               (From Unit {q.unit})
@@ -472,9 +547,11 @@ export function RtuExamEngine() {
                     {showSolutions && q.solution && (
                       <div className="mt-3 pt-3 border-t border-[var(--color-border)] text-xs text-emerald-400 bg-emerald-500/5 p-3 rounded-lg">
                         <div className="font-semibold text-[11px] mb-1 text-emerald-300">Model Solution / Derivation:</div>
-                        <p className="text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--color-text)]">
-                          {q.solution}
-                        </p>
+                        <div className="markdown text-[11.5px] leading-relaxed text-[var(--color-text)]">
+                          <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
+                            {q.solution}
+                          </ReactMarkdown>
+                        </div>
                       </div>
                     )}
                   </div>

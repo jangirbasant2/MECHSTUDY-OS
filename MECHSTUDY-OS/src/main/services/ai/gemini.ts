@@ -1335,5 +1335,91 @@ Requirements:
   }
 }
 
+export interface GeneratedSubjectFlashcardsResult {
+  conceptCards: Array<{
+    title: string;
+    topic: string;
+    unitNumber: number;
+    front: string;
+    back: string;
+  }>;
+  questionCards: Array<{
+    title: string;
+    topic: string;
+    unitNumber: number;
+    front: string;
+    back: string;
+  }>;
+}
+
+/**
+ * Generate dual flashcard decks for a specific subject:
+ * 1) Concept & Formula Revision cards
+ * 2) Question & Problem Revision cards
+ */
+export async function generateSubjectFlashcardsWithGemini(
+  subjectName: string,
+  examType: 'RTU' | 'GATE',
+  units: Array<{ unitNumber: number; title: string; topics: string[] }>,
+  cardsPerDeck = 6,
+  apiKey?: string,
+  model?: string
+): Promise<GeneratedSubjectFlashcardsResult> {
+  const key = getEffectiveApiKey(apiKey);
+  if (!key) {
+    throw new Error('Google AI Studio API Key is not configured.');
+  }
+
+  const selectedModel = normalizeGeminiModel(model || getAiSettings().selectedModel);
+  const ai = getGeminiClient(key);
+
+  const unitSummary = units
+    .slice(0, 6)
+    .map(u => `Unit ${u.unitNumber}: ${u.title} — Topics: ${u.topics.slice(0, 6).join(', ')}`)
+    .join('\n');
+
+  const prompt = `You are an expert Mechanical Engineering professor creating TWO distinct revision flashcard decks for "${subjectName}" (${examType}).
+
+SYLLABUS SCOPE:
+${unitSummary || subjectName}
+
+Create:
+1. "conceptCards": ${cardsPerDeck} high-yield **Concept & Formula Revision** cards.
+   - "front": Short recall prompt naming a key law, formula, or theorem.
+   - "back": Clear formula in LaTeX ($...$ / $$...$$), parameter meanings/SI units, assumptions, and common exam trap.
+2. "questionCards": ${cardsPerDeck} **Question Revision** cards (mix of conceptual, numerical, and PYQ-style questions).
+   - "front": Complete self-contained exam question with numerical values or options.
+   - "back": Final answer + step-by-step derivation/solution using LaTeX ($...$ / $$...$$).
+
+CRITICAL JSON RULE: Escape every LaTeX backslash inside JSON strings as double backslashes (e.g. \\frac{1}{2}, \\sigma, \\alpha, \\theta).
+Return ONLY valid JSON:
+{
+  "conceptCards": [
+    { "title": "...", "topic": "...", "unitNumber": 1, "front": "...", "back": "..." }
+  ],
+  "questionCards": [
+    { "title": "...", "topic": "...", "unitNumber": 1, "front": "...", "back": "..." }
+  ]
+}`;
+
+  const response = await ai.models.generateContent({
+    model: selectedModel,
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    config: {
+      temperature: 0.25,
+      maxOutputTokens: 6144,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  const raw = response.text?.trim() || '{}';
+  const parsed = safeParseGeminiJson<GeneratedSubjectFlashcardsResult>(raw, 'subject flashcard decks');
+  return {
+    conceptCards: Array.isArray(parsed?.conceptCards) ? parsed.conceptCards : [],
+    questionCards: Array.isArray(parsed?.questionCards) ? parsed.questionCards : [],
+  };
+}
+
+
 
 

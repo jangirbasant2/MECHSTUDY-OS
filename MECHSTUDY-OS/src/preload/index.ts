@@ -254,6 +254,7 @@ const api: MechStudyApi = {
     pickSavePath: (defaultName?: string) => invoke('pyq:pickSavePath', { defaultName }),
     generateRtuPaper: (subjectId: number, mode: any, selectedUnits?: number[]) =>
       invoke('pyq:generateRtuPaper', { subjectId, mode, selectedUnits }),
+    listRtuPapers: () => invoke('pyq:listRtuPapers'),
     getGateCbtPaper: (mode?: any) => invoke('pyq:getGateCbtPaper', { mode }),
   },
 
@@ -346,6 +347,7 @@ const api: MechStudyApi = {
   },
   flashcards: {
     list: (filter?: any) => invoke('flashcard:list', filter),
+    subjectSheets: (filter: any) => invoke('flashcard:subjectSheets', filter),
     create: (card: any) => invoke('flashcard:create', card),
     update: (id: number, patch: any) => invoke('flashcard:update', { id, patch }),
     delete: (id: number) => invoke('flashcard:delete', { id }),
@@ -353,6 +355,7 @@ const api: MechStudyApi = {
     syncMistakes: () => invoke('flashcard:syncMistakes'),
     syncWeakTopics: () => invoke('flashcard:syncWeakTopics'),
     generateSyllabusDeck: (options: any) => invoke('flashcard:generateSyllabusDeck', options),
+    generateSubjectSheets: (options: any) => invoke('flashcard:generateSubjectSheets', options),
     completeSession: (cardsReviewed: number) => invoke('flashcard:completeSession', { cardsReviewed }),
     exportAnki: (params: any) => invoke('flashcard:exportAnki', params),
     pickAnkiPath: (defaultName?: string) => invoke('flashcard:pickAnkiPath', { defaultName }),

@@ -54,6 +54,7 @@ function KaTeXFormula({ latex, displayMode = true }: { latex: string; displayMod
 export function FormulasPage() {
   const toast = useApp(s => s.toast);
   const setPage = useApp(s => s.setPage);
+  const openPracticeForSubject = useApp(s => s.openPracticeForSubject);
   const activeExamMode = useApp(s => s.activeExamMode);
 
   const [selectedSemester, setSelectedSemester] = React.useState<number>(3);
@@ -456,7 +457,8 @@ export function FormulasPage() {
                   <div className="flex items-center gap-2">
                     <button
                       className="btn btn-ghost btn-sm gap-1 text-[11px] text-[var(--color-accent)]"
-                      onClick={() => setPage('practice')}
+                      onClick={() => openPracticeForSubject(formula.subject)}
+                      title={`Practice questions for ${formula.subject}`}
                     >
                       <span>Practice</span>
                       <ArrowRight size={12} />

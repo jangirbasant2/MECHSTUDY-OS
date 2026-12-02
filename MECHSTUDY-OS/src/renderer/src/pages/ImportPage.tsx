@@ -31,14 +31,40 @@ export function ImportPage() {
   const [importing, setImporting] = React.useState(false);
   const [progress, setProgress] = React.useState<ImportProgress | null>(null);
   const [result, setResult] = React.useState<ImportResult | null>(null);
+  const [indexingAll, setIndexingAll] = React.useState(false);
+  const [indexProgress, setIndexProgress] = React.useState<{ done: number; total: number; current?: string } | null>(null);
+  const [indexCounts, setIndexCounts] = React.useState<{ textPages: number; ocrPages: number; ftsRows: number } | null>(null);
 
   const loadInfo = React.useCallback(async () => {
     try {
-      setInfo(await api.app.info());
+      const [appInf, cnt] = await Promise.all([api.app.info(), api.index.counts().catch(() => null)]);
+      setInfo(appInf);
+      if (cnt) setIndexCounts(cnt);
     } catch (e) {
       setError((e as Error).message);
     }
   }, []);
+
+  React.useEffect(() => {
+    if (!indexingAll) return;
+    const unsub = api.index.onProgress(p => setIndexProgress({ done: p.done, total: p.total, current: p.filename }));
+    return unsub;
+  }, [indexingAll]);
+
+  const prepareAllPdfs = async () => {
+    setIndexingAll(true);
+    setIndexProgress(null);
+    try {
+      const res = await api.index.allTextLayers();
+      await loadInfo();
+      toast(`Prepared ${res.documents} PDF(s) (${res.pages} pages) for Search & AI Tutor!`, 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setIndexingAll(false);
+      setIndexProgress(null);
+    }
+  };
 
   React.useEffect(() => { void loadInfo(); }, [loadInfo]);
 
@@ -199,12 +225,33 @@ export function ImportPage() {
             </ul>
           </div>
 
-          <div className="card p-4">
-            <div className="label">Text extraction</div>
-            <div className="mt-1.5 text-[11px] leading-relaxed" style={{ color: 'var(--color-muted)' }}>
-              Importing records whether each PDF has a real text layer. It does not OCR anything. You choose which
-              documents to OCR later, from Settings → OCR.
+          <div className="card p-4 flex flex-col justify-between">
+            <div>
+              <div className="label">Search &amp; AI preparation</div>
+              <div className="mt-1.5 text-[11px] leading-relaxed" style={{ color: 'var(--color-muted)' }}>
+                {indexCounts
+                  ? `${indexCounts.textPages + indexCounts.ocrPages} pages ready for instant search and AI page lookup.`
+                  : 'Extract text from your library PDFs so AI Tutor can jump directly to exact pages.'}
+              </div>
+              {indexingAll && indexProgress && (
+                <div className="mt-2">
+                  <div className="mb-1 flex justify-between text-[10px]" style={{ color: 'var(--color-faint)' }}>
+                    <span className="truncate max-w-[180px]">{indexProgress.current || 'Preparing…'}</span>
+                    <span>{indexProgress.done}/{indexProgress.total}</span>
+                  </div>
+                  <ProgressBar value={indexProgress.total ? (indexProgress.done / indexProgress.total) * 100 : 0} height={4} />
+                </div>
+              )}
             </div>
+            <button
+              className="btn btn-sm mt-3 self-start"
+              onClick={() => void prepareAllPdfs()}
+              disabled={indexingAll}
+              title="Index all PDF text layers for search and AI Tutor"
+            >
+              {indexingAll ? <Spinner size={12} /> : <Play size={12} />}
+              {indexingAll ? 'Preparing PDFs…' : 'Prepare PDFs for Search & AI'}
+            </button>
           </div>
         </div>
 
