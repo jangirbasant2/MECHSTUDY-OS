@@ -1049,6 +1049,55 @@ export interface TodayPlanEmailContent {
   textBody: string;
 }
 
+export type CloudSyncOpType = 'add_task' | 'reschedule_task' | 'update_task' | 'mark_done' | 'delete_task';
+
+export interface CloudSyncOp {
+  opId: string;
+  type: CloudSyncOpType;
+  createdAt?: string;
+  taskId?: number;
+  titleMatch?: string;
+  title?: string;
+  plannedDate?: string;
+  newDate?: string;
+  estMinutes?: number;
+  priority?: 'HIGH' | 'MEDIUM' | 'LOW';
+  examTarget?: 'RTU' | 'GATE' | 'IIT';
+  subjectName?: string;
+  notes?: string;
+  status?: 'todo' | 'done';
+}
+
+export interface CloudEmailSyncSettings {
+  enabled: boolean;
+  webhookUrl: string;
+  syncToken: string;
+  lastSyncAt: string;
+  lastSyncError: string;
+}
+
+export interface CloudEmailSyncResult {
+  success: boolean;
+  appliedCount: number;
+  skippedCount: number;
+  pushedTaskCount: number;
+  appliedSummaries: string[];
+  lastSyncAt: string;
+  message: string;
+}
+
+export interface CloudEmailPingResult {
+  success: boolean;
+  message: string;
+  botEmail?: string;
+  hasGeminiKey?: boolean;
+  studentEmailConfigured?: boolean;
+  taskCount?: number;
+  pendingOpsCount?: number;
+  lastDailySentDate?: string | null;
+  lastReplyHandledAt?: string | null;
+}
+
 export interface ExamHalvingPlanRequest {
   examName: string;
   examDate: string; // "YYYY-MM-DD"

@@ -990,6 +990,7 @@ export function PlannerPage() {
         open={emailModalOpen}
         initialError={emailModalError}
         defaultEmail={currentUser?.email ?? ''}
+        onSynced={() => void load()}
         onClose={() => {
           setEmailModalOpen(false);
           setEmailModalError(null);

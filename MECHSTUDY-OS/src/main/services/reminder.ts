@@ -1,6 +1,11 @@
 import { Notification, BrowserWindow } from 'electron';
 import { all, get, getSetting, setSetting } from '../db';
 import { checkAndDispatchDailyEmail } from './emailService';
+import {
+  getCloudEmailSyncSettings,
+  syncWithCloudEmailAssistant,
+  setCloudSyncWindowGetter,
+} from './cloudEmailSync';
 
 export interface ReminderSettings {
   enabled: boolean;
@@ -211,9 +216,18 @@ export function triggerTestReminder(): { success: boolean; payload: ReminderNoti
 
 export function startReminderScheduler(getWin: () => BrowserWindow | null): void {
   getMainWindowRef = getWin;
+  setCloudSyncWindowGetter(getWin);
   if (reminderInterval) {
     clearInterval(reminderInterval);
   }
+
+  const runCloudSyncIfEnabled = () => {
+    const cloud = getCloudEmailSyncSettings();
+    if (!cloud.enabled || !cloud.webhookUrl || !cloud.syncToken) return;
+    void syncWithCloudEmailAssistant().catch((err) => {
+      console.warn('[MECHSTUDY OS] Cloud email sync error:', err instanceof Error ? err.message : err);
+    });
+  };
 
   // Initial check after 5 seconds
   setTimeout(() => {
@@ -221,6 +235,7 @@ export function startReminderScheduler(getWin: () => BrowserWindow | null): void
     void checkAndDispatchDailyEmail().catch((err) => {
       console.warn('[MECHSTUDY OS] Daily email initial dispatch error:', err);
     });
+    runCloudSyncIfEnabled();
   }, 5000);
 
   // Check every 10 minutes
@@ -229,6 +244,7 @@ export function startReminderScheduler(getWin: () => BrowserWindow | null): void
     void checkAndDispatchDailyEmail().catch((err) => {
       console.warn('[MECHSTUDY OS] Daily email periodic dispatch error:', err);
     });
+    runCloudSyncIfEnabled();
   }, 10 * 60 * 1000);
 }
 

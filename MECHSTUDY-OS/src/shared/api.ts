@@ -16,7 +16,9 @@ import type {
   UserProfile, UserTrophy, TopicQuizResult, RtuPyq, GatePyq, ExamPaperRecord, IngestPyqResult,
   PyqIngestProgress, GateMistakeRecord, RtuEvaluationResult, DueRevisionTopic,
   FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
-  DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent, ExamHalvingPlanRequest, ExamHalvingPlanResult,
+  DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent,
+  CloudEmailSyncSettings, CloudEmailSyncResult, CloudEmailPingResult,
+  ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
 } from './types';
 
@@ -306,6 +308,14 @@ export interface MechStudyApi {
     previewTodayPlan(): Promise<TodayPlanEmailContent>;
     sendTodayPlan(force?: boolean): Promise<{ success: boolean; message: string; recipient?: string; previewOnly?: boolean; needsSetup?: boolean }>;
     testConnection(): Promise<{ success: boolean; message: string }>;
+    getCloudSettings(): Promise<CloudEmailSyncSettings>;
+    updateCloudSettings(patch: Partial<CloudEmailSyncSettings>): Promise<CloudEmailSyncSettings>;
+    regenerateCloudToken(): Promise<CloudEmailSyncSettings>;
+    getAppsScriptCode(): Promise<string>;
+    syncCloudNow(): Promise<CloudEmailSyncResult>;
+    testCloudSync(): Promise<CloudEmailPingResult>;
+    pollCloudRepliesNow(): Promise<{ success: boolean; handledMessages: number; changesApplied: number; syncResult: CloudEmailSyncResult }>;
+    sendCloudDailyNow(): Promise<{ success: boolean; message: string }>;
   };
   reader: {
     getSettings(): Promise<ReaderSettings>;

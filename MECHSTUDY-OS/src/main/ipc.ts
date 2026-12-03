@@ -96,6 +96,17 @@ import {
   getEmailSettings, updateEmailSettings, previewTodayPlanEmail, sendTodayPlanEmail, testSmtpConnection,
 } from './services/emailService';
 import {
+  getCloudEmailSyncSettings,
+  updateCloudEmailSyncSettings,
+  regenerateCloudSyncToken,
+  getAppsScriptSource,
+  syncWithCloudEmailAssistant,
+  testCloudEmailSync,
+  triggerCloudPollNow,
+  triggerCloudDailyEmailNow,
+  scheduleCloudPush,
+} from './services/cloudEmailSync';
+import {
   listFlashcards, createFlashcard, updateFlashcard, deleteFlashcard, reviewFlashcard,
   autoSyncMistakeFlashcards, autoSyncWeakTopicFlashcards, completeFlashcardSession,
   generateSyllabusDeck, generateSubjectFlashcardSheets, listSubjectFlashcardSheets, exportAnkiDeck
@@ -433,17 +444,33 @@ export function registerIpc(): void {
 
   /* ---------------- planner ---------------- */
   handle('tasks:list', (filter) => listTasks(filter ?? undefined));
-  handle('tasks:create', (t) => createTask({
-    title: t.title, subjectId: t.subjectId ? Number(t.subjectId) : undefined,
-    unitId: t.unitId ? Number(t.unitId) : undefined, topicId: t.topicId ? Number(t.topicId) : undefined,
-    examTarget: t.examTarget, plannedDate: t.plannedDate, priority: t.priority,
-    estMinutes: t.estMinutes ? Number(t.estMinutes) : undefined,
-    notes: t.notes, documentId: t.documentId ? Number(t.documentId) : undefined,
-    page: t.page ? Number(t.page) : undefined, recurrence: t.recurrence,
-  }));
-  handle('tasks:update', ({ id, patch }) => { updateTask(Number(id), patch ?? {}); return true; });
-  handle('tasks:delete', ({ id }) => { deleteTask(Number(id)); return true; });
-  handle('tasks:generateAdaptivePlan', (opts) => generateAdaptiveDailyPlan(opts));
+  handle('tasks:create', (t) => {
+    const id = createTask({
+      title: t.title, subjectId: t.subjectId ? Number(t.subjectId) : undefined,
+      unitId: t.unitId ? Number(t.unitId) : undefined, topicId: t.topicId ? Number(t.topicId) : undefined,
+      examTarget: t.examTarget, plannedDate: t.plannedDate, priority: t.priority,
+      estMinutes: t.estMinutes ? Number(t.estMinutes) : undefined,
+      notes: t.notes, documentId: t.documentId ? Number(t.documentId) : undefined,
+      page: t.page ? Number(t.page) : undefined, recurrence: t.recurrence,
+    });
+    scheduleCloudPush();
+    return id;
+  });
+  handle('tasks:update', ({ id, patch }) => {
+    updateTask(Number(id), patch ?? {});
+    scheduleCloudPush();
+    return true;
+  });
+  handle('tasks:delete', ({ id }) => {
+    deleteTask(Number(id));
+    scheduleCloudPush();
+    return true;
+  });
+  handle('tasks:generateAdaptivePlan', async (opts) => {
+    const res = await generateAdaptiveDailyPlan(opts);
+    scheduleCloudPush();
+    return res;
+  });
   handle('tasks:generateHalvingPlan', (opts) => generateExamHalvingPlanWithGemini(opts));
 
   /* ---------------- sessions ---------------- */
@@ -798,6 +825,16 @@ export function registerIpc(): void {
   handle('email:previewTodayPlan', () => previewTodayPlanEmail());
   handle('email:sendTodayPlan', ({ force }) => sendTodayPlanEmail(force ?? false));
   handle('email:testConnection', () => testSmtpConnection());
+
+  /* 24/7 Cloud Email Assistant Sync (Apps Script Bridge) */
+  handle('email:getCloudSettings', () => getCloudEmailSyncSettings());
+  handle('email:updateCloudSettings', ({ patch }) => updateCloudEmailSyncSettings(patch ?? {}));
+  handle('email:regenerateCloudToken', () => regenerateCloudSyncToken());
+  handle('email:getAppsScriptCode', () => getAppsScriptSource());
+  handle('email:syncCloudNow', () => syncWithCloudEmailAssistant());
+  handle('email:testCloudSync', () => testCloudEmailSync());
+  handle('email:pollCloudRepliesNow', () => triggerCloudPollNow());
+  handle('email:sendCloudDailyNow', () => triggerCloudDailyEmailNow());
 
   /* PDF Reader Defaults */
   handle('reader:getSettings', () => getReaderSettings());
