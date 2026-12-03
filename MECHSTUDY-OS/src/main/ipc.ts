@@ -93,7 +93,7 @@ import {
   transcribeAudioWithGemini,
 } from './services/ai/gemini';
 import {
-  getEmailSettings, updateEmailSettings, sendTodayPlanEmail, testSmtpConnection,
+  getEmailSettings, updateEmailSettings, previewTodayPlanEmail, sendTodayPlanEmail, testSmtpConnection,
 } from './services/emailService';
 import {
   listFlashcards, createFlashcard, updateFlashcard, deleteFlashcard, reviewFlashcard,
@@ -795,6 +795,7 @@ export function registerIpc(): void {
   handle('email:updateSettings', ({ patch }) => {
     return updateEmailSettings(patch ?? {});
   });
+  handle('email:previewTodayPlan', () => previewTodayPlanEmail());
   handle('email:sendTodayPlan', ({ force }) => sendTodayPlanEmail(force ?? false));
   handle('email:testConnection', () => testSmtpConnection());
 

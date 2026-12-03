@@ -10,6 +10,7 @@ import { useApp } from '../store';
 import {
   Badge, ConfirmDialog, EmptyState, ErrorState, Loading, Modal, SectionHeader, Spinner, Stat, Tabs,
 } from '../components/ui';
+import { EmailPlanModal } from '../components/EmailPlanModal';
 import { clock, dateLabel, hours, seconds, todayIso, truncate } from '../lib/format';
 import type { SessionRow, SubjectRow, TaskRow, TreeSubject, SessionPatch } from '../../../shared/types';
 
@@ -27,6 +28,7 @@ export function PlannerPage() {
   const setTimer = useApp(s => s.setTimer);
   const resetTimer = useApp(s => s.resetTimer);
   const activeExamMode = useApp(s => s.activeExamMode);
+  const currentUser = useApp(s => s.currentUser);
 
   const [viewMode, setViewMode] = React.useState<ViewMode>('planner');
   const [tasks, setTasks] = React.useState<TaskRow[] | null>(null);
@@ -36,6 +38,9 @@ export function PlannerPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [group, setGroup] = React.useState<GroupKey>('today');
   const [aiPlanModalOpen, setAiPlanModalOpen] = React.useState(false);
+  const [emailModalOpen, setEmailModalOpen] = React.useState(false);
+  const [emailModalError, setEmailModalError] = React.useState<string | null>(null);
+  const [emailBusy, setEmailBusy] = React.useState(false);
 
   // History filtering
   const [historyRange, setHistoryRange] = React.useState<HistoryRange>('today');
@@ -452,21 +457,28 @@ export function PlannerPage() {
                 <div className="flex items-center gap-2">
                   <button
                     className="btn btn-sm btn-ghost gap-1.5 text-xs border border-[var(--color-border)]"
+                    disabled={emailBusy}
                     onClick={async () => {
+                      setEmailBusy(true);
+                      setEmailModalError(null);
                       try {
                         const res = await api.email.sendTodayPlan(true);
-                        if (res.previewOnly) {
-                          toast(`📧 ${res.message}`, 'info');
+                        if (res.needsSetup || res.previewOnly) {
+                          setEmailModalOpen(true);
                         } else {
-                          toast(`✅ Today's plan emailed to ${res.recipient}!`, 'success');
+                          toast(`Today's plan emailed to ${res.recipient}!`, 'success');
                         }
                       } catch (err: any) {
-                        toast(`Email dispatch failed: ${err?.message}`, 'error');
+                        setEmailModalError(err?.message || 'Could not dispatch email.');
+                        setEmailModalOpen(true);
+                      } finally {
+                        setEmailBusy(false);
                       }
                     }}
-                    title="Send Today's Study Plan directly to your registered email address"
+                    title="Send or configure Today's Study Plan email"
+                    data-testid="email-today-plan-btn"
                   >
-                    <Mail size={13} className="text-blue-400" />
+                    {emailBusy ? <Spinner size={13} /> : <Mail size={13} className="text-blue-400" />}
                     <span>Email Today's Plan</span>
                   </button>
                   <button
@@ -972,6 +984,16 @@ export function PlannerPage() {
         onClose={() => setAiPlanModalOpen(false)}
         activeExamMode={activeExamMode === 'GATE' ? 'GATE' : 'RTU'}
         onGenerated={() => void load()}
+      />
+
+      <EmailPlanModal
+        open={emailModalOpen}
+        initialError={emailModalError}
+        defaultEmail={currentUser?.email ?? ''}
+        onClose={() => {
+          setEmailModalOpen(false);
+          setEmailModalError(null);
+        }}
       />
 
       <ConfirmDialog

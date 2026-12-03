@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '../../src/main/db/schema.ts';
-import { safeParseGeminiJson } from '../../src/main/services/ai/jsonSafe.ts';
+import { safeParseGeminiJson, unescapeLiteralNewlinesDeep } from '../../src/main/services/ai/jsonSafe.ts';
+import { formatMathMarkdown } from '../../src/renderer/src/lib/markdown.ts';
+import { normalizeSmtpPassword, formatSmtpError } from '../../src/main/services/emailHelpers.ts';
 
 test('AI schema tables exist and apply cleanly in migrations 8 and 9', () => {
   const db = new DatabaseSync(':memory:');
@@ -458,4 +460,33 @@ test('Migration 17 adds deck_mode for dual Concept Revision and Question Revisio
 
   assert.equal(summary.conceptCount, 1);
   assert.equal(summary.questionCount, 1);
+});
+
+test('unescapeLiteralNewlinesDeep and formatMathMarkdown convert literal \\n to line breaks while preserving LaTeX commands', () => {
+  const escapedSolution = 'Complete the square: $(s+2)^2+1^2$. \\nSo, $F(s)=\\frac{s+1}{(s+2)^2+1}$ where $s \\neq -2$ and $\\nabla f = 0$.';
+  const unescaped = unescapeLiteralNewlinesDeep({ solution: escapedSolution });
+  assert.ok(!unescaped.solution.includes('\\nSo,'), 'literal \\n before So, should become an actual newline');
+  assert.ok(unescaped.solution.includes('\nSo,'));
+  assert.ok(unescaped.solution.includes('\\neq'), '\\neq LaTeX command must remain intact');
+  assert.ok(unescaped.solution.includes('\\nabla'), '\\nabla LaTeX command must remain intact');
+
+  // Double-escaped JSON from Gemini (\\n inside raw JSON string)
+  const doubleEscapedJson = JSON.stringify({ solution: 'Step 1.\\nUsing $a \\neq 0$:\\nResult = 1.' });
+  const parsed = safeParseGeminiJson(doubleEscapedJson, 'Double escaped test');
+  assert.equal(parsed.solution, 'Step 1.\nUsing $a \\neq 0$:\nResult = 1.');
+
+  // Renderer markdown formatter converts legacy literal \n stored in DB to paragraph breaks
+  const formatted = formatMathMarkdown('Formula:\\n$x \\neq 0$ and \\nabla y');
+  assert.equal(formatted, 'Formula:\n\n$x \\neq 0$ and \\nabla y');
+});
+
+test('normalizeSmtpPassword strips Gmail App Password spaces and formatSmtpError translates 535/EAUTH errors', () => {
+  assert.equal(normalizeSmtpPassword('smtp.gmail.com', '  abcd efgh ijkl mnop  '), 'abcdefghijklmnop');
+  assert.equal(normalizeSmtpPassword('smtp.office365.com', '  keep space  '), 'keep space');
+
+  const gmailAuthMsg = formatSmtpError(new Error('Invalid login: 535-5.7.8 Username and Password not accepted'), 'smtp.gmail.com');
+  assert.match(gmailAuthMsg, /Google App Password/i);
+
+  const networkMsg = formatSmtpError(new Error('connect ETIMEDOUT 1.2.3.4:465'), 'smtp.gmail.com');
+  assert.match(networkMsg, /internet connection|mail server/i);
 });

@@ -123,6 +123,25 @@ export function repairGeminiJson(input: string): string {
   return out;
 }
 
+export function unescapeLiteralNewlinesDeep<T>(value: T): T {
+  if (typeof value === 'string') {
+    return value
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n(?!(?:eq|e|ewline|u|abla|ot|eg|orm|atural|cong|i|warrow)\b)/g, '\n') as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map(unescapeLiteralNewlinesDeep) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = unescapeLiteralNewlinesDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Parse JSON returned by Gemini, stripping code fences and safely repairing
  * unescaped LaTeX backslashes or control characters if strict JSON.parse fails.
@@ -140,7 +159,7 @@ export function safeParseGeminiJson<T = any>(rawText: string, errorLabel = 'AI J
   }
 
   try {
-    return JSON.parse(cleaned) as T;
+    return unescapeLiteralNewlinesDeep(JSON.parse(cleaned) as T);
   } catch {
     // Try extracting outermost object/array
     const objMatch = cleaned.match(/\{[\s\S]*\}/);
@@ -152,11 +171,11 @@ export function safeParseGeminiJson<T = any>(rawText: string, errorLabel = 'AI J
       : cleaned;
 
     try {
-      return JSON.parse(candidate) as T;
+      return unescapeLiteralNewlinesDeep(JSON.parse(candidate) as T);
     } catch {
       const repaired = repairGeminiJson(candidate);
       try {
-        return JSON.parse(repaired) as T;
+        return unescapeLiteralNewlinesDeep(JSON.parse(repaired) as T);
       } catch (finalErr: any) {
         throw new Error(`Failed to parse ${errorLabel}: ${finalErr?.message || 'Malformed JSON'}`);
       }

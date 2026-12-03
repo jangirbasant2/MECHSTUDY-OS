@@ -144,7 +144,9 @@ export function ReaderSettingsTab({
     setSendingTodayPlan(true);
     try {
       const res = await api.email.sendTodayPlan(true);
-      if (res.previewOnly) {
+      if (res.needsSetup) {
+        toast(res.message, 'info');
+      } else if (res.previewOnly) {
         toast(`📧 ${res.message}`, 'info');
       } else {
         toast(`✅ Today's plan successfully emailed to ${res.recipient}!`, 'success');

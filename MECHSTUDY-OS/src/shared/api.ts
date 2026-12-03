@@ -16,7 +16,7 @@ import type {
   UserProfile, UserTrophy, TopicQuizResult, RtuPyq, GatePyq, ExamPaperRecord, IngestPyqResult,
   PyqIngestProgress, GateMistakeRecord, RtuEvaluationResult, DueRevisionTopic,
   FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
-  DocumentSyllabusLink, EmailSettings, ExamHalvingPlanRequest, ExamHalvingPlanResult,
+  DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent, ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
 } from './types';
 
@@ -303,7 +303,8 @@ export interface MechStudyApi {
   email: {
     getSettings(): Promise<EmailSettings>;
     updateSettings(patch: Partial<EmailSettings>): Promise<EmailSettings>;
-    sendTodayPlan(force?: boolean): Promise<{ success: boolean; message: string; recipient?: string; previewOnly?: boolean }>;
+    previewTodayPlan(): Promise<TodayPlanEmailContent>;
+    sendTodayPlan(force?: boolean): Promise<{ success: boolean; message: string; recipient?: string; previewOnly?: boolean; needsSetup?: boolean }>;
     testConnection(): Promise<{ success: boolean; message: string }>;
   };
   reader: {

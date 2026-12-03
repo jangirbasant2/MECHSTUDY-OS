@@ -8,6 +8,7 @@ import {
   Zap, Download, ArrowLeft, HelpCircle, Trash2, CheckCircle2,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatMathMarkdown } from '../lib/markdown';
 import { useApp } from '../store';
 import type {
   FlashcardDeckMode,
@@ -20,7 +21,7 @@ function CardContent({ text }: { text: string }) {
   return (
     <div className="markdown text-sm sm:text-[15px] leading-relaxed text-left max-w-2xl mx-auto space-y-2" style={{ color: 'var(--color-text)' }}>
       <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
-        {text}
+        {formatMathMarkdown(text)}
       </ReactMarkdown>
     </div>
   );
@@ -50,6 +51,16 @@ export function FlashcardDeck() {
   const [sessionXpEarned, setSessionXpEarned] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [exportingAnki, setExportingAnki] = useState(false);
+  const [generatingAll, setGeneratingAll] = useState(false);
+  const autoSeededRef = React.useRef<Set<string>>(new Set());
+
+  // Sync Flashcard examType whenever global activeExamMode changes
+  useEffect(() => {
+    const nextType = activeExamMode === 'GATE' ? 'GATE' : 'RTU';
+    setExamType(nextType);
+    setSemester(nextType === 'RTU' ? 3 : 'ALL');
+    setActiveSubject(null);
+  }, [activeExamMode]);
 
   // Modal for creating custom flashcard
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -83,6 +94,58 @@ export function FlashcardDeck() {
   useEffect(() => {
     void loadSheets();
   }, [loadSheets]);
+
+  // Auto-populate offline starter Concept + Question sheets when an exam view has zero saved cards
+  useEffect(() => {
+    if (loadingSheets || activeSubject || sheets.length === 0) return;
+    const scopeKey = `${examType}_${semester}`;
+    if (autoSeededRef.current.has(scopeKey)) return;
+    const allEmpty = sheets.every(s => s.conceptCount === 0 && s.questionCount === 0);
+    if (!allEmpty) return;
+
+    autoSeededRef.current.add(scopeKey);
+    void (async () => {
+      setGeneratingAll(true);
+      try {
+        for (const s of sheets) {
+          await api.flashcards.generateSubjectSheets({
+            examType,
+            semester: examType === 'RTU' && s.semester ? s.semester : undefined,
+            subjectName: s.subjectName,
+            useAi: false,
+          });
+        }
+        await loadSheets();
+      } catch {
+        // Non-fatal
+      } finally {
+        setGeneratingAll(false);
+      }
+    })();
+  }, [loadingSheets, activeSubject, sheets, examType, semester, loadSheets]);
+
+  const handleGenerateAllVisibleSheets = async (useAi = false) => {
+    if (sheets.length === 0) return;
+    setGeneratingAll(true);
+    let totalCreated = 0;
+    try {
+      for (const s of sheets) {
+        const res = await api.flashcards.generateSubjectSheets({
+          examType,
+          semester: examType === 'RTU' && s.semester ? s.semester : undefined,
+          subjectName: s.subjectName,
+          useAi,
+        });
+        totalCreated += res.totalCreated;
+      }
+      toast(`Saved ${totalCreated} Concept & Question revision cards across ${sheets.length} subjects!`, 'success');
+      await loadSheets();
+    } catch (e: any) {
+      toast(`Could not generate all sheets: ${e?.message}`, 'error');
+    } finally {
+      setGeneratingAll(false);
+    }
+  };
 
   const loadCards = useCallback(async () => {
     if (!activeSubject) return;
@@ -334,6 +397,19 @@ export function FlashcardDeck() {
               </button>
             )}
 
+            {!activeSubject && (
+              <button
+                type="button"
+                disabled={generatingAll || sheets.length === 0}
+                onClick={() => void handleGenerateAllVisibleSheets(false)}
+                className="btn btn-sm"
+                title="Generate & save Concept + Question decks for all shown subjects"
+              >
+                <Sparkles size={12} className={generatingAll ? 'animate-spin' : ''} />
+                <span>{generatingAll ? 'Preparing Sheets…' : 'Generate All Sheets'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={syncing}
@@ -444,7 +520,7 @@ export function FlashcardDeck() {
                             {sheet.subjectCode}
                           </span>
                         )}
-                        {sheet.semester && (
+                        {Boolean(sheet.semester && sheet.semester > 0) && (
                           <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold" style={{ background: 'var(--color-panel2)', color: 'var(--color-muted)' }}>
                             Sem {sheet.semester}
                           </span>

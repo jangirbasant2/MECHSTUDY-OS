@@ -322,6 +322,7 @@ const api: MechStudyApi = {
   email: {
     getSettings: () => invoke('email:getSettings'),
     updateSettings: (patch: any) => invoke('email:updateSettings', { patch }),
+    previewTodayPlan: () => invoke('email:previewTodayPlan'),
     sendTodayPlan: (force?: boolean) => invoke('email:sendTodayPlan', { force }),
     testConnection: () => invoke('email:testConnection'),
   },

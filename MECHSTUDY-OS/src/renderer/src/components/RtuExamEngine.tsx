@@ -10,6 +10,7 @@ import {
   UploadCloud, Play, Pause, AlertTriangle, BookMarked
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatMathMarkdown } from '../lib/markdown';
 import { useApp } from '../store';
 import { Loading, EmptyState, SectionHeader, Modal } from './ui';
 import type { ExamPaperRecord, RtuEvaluationResult } from '../../../shared/types';
@@ -527,9 +528,9 @@ export function RtuExamEngine() {
                           Q{q.number || qIdx + 1}
                         </span>
                         <div className="space-y-1 min-w-0 flex-1">
-                          <div className="markdown text-xs font-medium text-[var(--color-text)] leading-relaxed">
+                          <div className="markdown text-xs font-medium text-[var(--color-text)] leading-relaxed space-y-1.5">
                             <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
-                              {q.text || ''}
+                              {formatMathMarkdown(q.text || '')}
                             </ReactMarkdown>
                           </div>
                           {q.unit && (
@@ -547,9 +548,9 @@ export function RtuExamEngine() {
                     {showSolutions && q.solution && (
                       <div className="mt-3 pt-3 border-t border-[var(--color-border)] text-xs text-emerald-400 bg-emerald-500/5 p-3 rounded-lg">
                         <div className="font-semibold text-[11px] mb-1 text-emerald-300">Model Solution / Derivation:</div>
-                        <div className="markdown text-[11.5px] leading-relaxed text-[var(--color-text)]">
+                        <div className="markdown text-[11.5px] leading-relaxed text-[var(--color-text)] space-y-1.5">
                           <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false }]]}>
-                            {q.solution}
+                            {formatMathMarkdown(q.solution)}
                           </ReactMarkdown>
                         </div>
                       </div>

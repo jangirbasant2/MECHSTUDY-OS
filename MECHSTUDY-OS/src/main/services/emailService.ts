@@ -1,9 +1,10 @@
 import nodemailer from 'nodemailer';
 import { all, get, getSetting, setSetting } from '../db';
 import { secureEncrypt, secureDecrypt } from './ai/settings';
+import { normalizeSmtpPassword, formatSmtpError } from './emailHelpers';
 import type { EmailSettings, TodayPlanEmailContent } from '../../shared/types';
 
-export { EmailSettings, TodayPlanEmailContent };
+export { EmailSettings, TodayPlanEmailContent, normalizeSmtpPassword, formatSmtpError };
 
 export function getEmailSettings(): EmailSettings {
   const rawPass = getSetting('email.smtpPass', '');
@@ -31,10 +32,15 @@ export function updateEmailSettings(patch: Partial<EmailSettings>): EmailSetting
   if (patch.smtpSecure !== undefined) setSetting('email.smtpSecure', patch.smtpSecure ? 'true' : 'false');
   if (patch.smtpUser !== undefined) setSetting('email.smtpUser', patch.smtpUser.trim());
   if (patch.smtpPass !== undefined) {
-    const trimmed = patch.smtpPass.trim();
-    setSetting('email.smtpPass', trimmed ? secureEncrypt(trimmed) : '');
+    const effectiveHost = patch.smtpHost !== undefined ? patch.smtpHost : getSetting('email.smtpHost', 'smtp.gmail.com');
+    const normalized = normalizeSmtpPassword(effectiveHost, patch.smtpPass);
+    setSetting('email.smtpPass', normalized ? secureEncrypt(normalized) : '');
   }
   return getEmailSettings();
+}
+
+export function previewTodayPlanEmail(): TodayPlanEmailContent {
+  return buildTodayPlanEmailContent();
 }
 
 /**
@@ -215,21 +221,28 @@ export async function sendTodayPlanEmail(force: boolean = false): Promise<{
   message: string;
   recipient?: string;
   previewOnly?: boolean;
+  needsSetup?: boolean;
 }> {
   const settings = getEmailSettings();
   if (!settings.recipientEmail) {
-    throw new Error('Please configure your email address in Settings first.');
+    return {
+      success: false,
+      needsSetup: true,
+      previewOnly: true,
+      message: 'Add your email address to preview or send today’s study plan.',
+    };
   }
 
   const content = buildTodayPlanEmailContent();
+  const smtpPass = normalizeSmtpPassword(settings.smtpHost, settings.smtpPass);
 
   // If user has not configured SMTP credentials, return preview
-  if (!settings.smtpUser || !settings.smtpPass) {
+  if (!settings.smtpUser || !smtpPass) {
     return {
       success: true,
       previewOnly: true,
       recipient: settings.recipientEmail,
-      message: `Study plan email drafted for ${settings.recipientEmail} (${content.tasks.length} tasks). To send automated emails directly to your Gmail inbox, add your Gmail App Password in Settings → Email.`,
+      message: `Study plan email drafted for ${settings.recipientEmail} (${content.tasks.length} tasks). Add your Gmail App Password to send directly to your inbox.`,
     };
   }
 
@@ -240,19 +253,23 @@ export async function sendTodayPlanEmail(force: boolean = false): Promise<{
     secure: settings.smtpSecure,
     auth: {
       user: settings.smtpUser,
-      pass: settings.smtpPass,
+      pass: smtpPass,
     },
   });
 
   const subject = `[MECHSTUDY OS] Today's Study Plan · ⏳ ${content.daysRemaining}d to ${content.examName}`;
 
-  await transporter.sendMail({
-    from: `"MECHSTUDY OS" <${settings.smtpUser}>`,
-    to: settings.recipientEmail,
-    subject,
-    text: content.textBody,
-    html: content.htmlBody,
-  });
+  try {
+    await transporter.sendMail({
+      from: `"MECHSTUDY OS" <${settings.smtpUser}>`,
+      to: settings.recipientEmail,
+      subject,
+      text: content.textBody,
+      html: content.htmlBody,
+    });
+  } catch (err) {
+    throw new Error(formatSmtpError(err, settings.smtpHost));
+  }
 
   const nowStr = new Date().toISOString().slice(0, 10);
   setSetting('email.lastSentDate', nowStr);
@@ -272,7 +289,8 @@ export async function testSmtpConnection(): Promise<{ success: boolean; message:
   if (!settings.recipientEmail) {
     throw new Error('Please enter a recipient email address.');
   }
-  if (!settings.smtpUser || !settings.smtpPass) {
+  const smtpPass = normalizeSmtpPassword(settings.smtpHost, settings.smtpPass);
+  if (!settings.smtpUser || !smtpPass) {
     throw new Error('Please enter your SMTP Username and Password/App Password.');
   }
 
@@ -282,18 +300,19 @@ export async function testSmtpConnection(): Promise<{ success: boolean; message:
     secure: settings.smtpSecure,
     auth: {
       user: settings.smtpUser,
-      pass: settings.smtpPass,
+      pass: smtpPass,
     },
   });
 
-  await transporter.verify();
+  try {
+    await transporter.verify();
 
-  await transporter.sendMail({
-    from: `"MECHSTUDY OS" <${settings.smtpUser}>`,
-    to: settings.recipientEmail,
-    subject: `[MECHSTUDY OS] Test Email Notification Verified!`,
-    text: `Hello ${settings.studentName || 'Student'}! Your MECHSTUDY OS email notifications are configured correctly. You will receive your daily study plan every morning at ${settings.dispatchTime}.`,
-    html: `
+    await transporter.sendMail({
+      from: `"MECHSTUDY OS" <${settings.smtpUser}>`,
+      to: settings.recipientEmail,
+      subject: `[MECHSTUDY OS] Test Email Notification Verified!`,
+      text: `Hello ${settings.studentName || 'Student'}! Your MECHSTUDY OS email notifications are configured correctly. You will receive your daily study plan every morning at ${settings.dispatchTime}.`,
+      html: `
       <div style="font-family: sans-serif; padding: 20px; max-width: 500px; border: 1px solid #e2e8f0; border-radius: 12px;">
         <h2 style="color: #2563eb; margin-top: 0;">MECHSTUDY OS Connected!</h2>
         <p>Hello <strong>${settings.studentName || 'Student'}</strong>,</p>
@@ -301,7 +320,10 @@ export async function testSmtpConnection(): Promise<{ success: boolean; message:
         <p style="color: #64748b; font-size: 12px; margin-top: 20px;">Keep up the study streak!</p>
       </div>
     `,
-  });
+    });
+  } catch (err) {
+    throw new Error(formatSmtpError(err, settings.smtpHost));
+  }
 
   return {
     success: true,

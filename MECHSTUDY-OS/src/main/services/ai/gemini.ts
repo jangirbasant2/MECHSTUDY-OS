@@ -518,7 +518,7 @@ ${
 ${existingPyqSnippets.length > 0 ? `REFERENCE RECURRING RTU PYQS TO INCORPORATE / ADAPT:\n${existingPyqSnippets.slice(0, 10).join('\n---\n')}` : ''}
 
 Use standard LaTeX ($...$ and $$...$$) for all engineering formulas and equations.
-CRITICAL JSON RULE: Escape every LaTeX backslash inside JSON strings as double backslashes (e.g. \\frac{1}{2}, \\sigma, \\alpha, \\theta). Never emit unescaped single backslashes inside JSON strings.
+CRITICAL JSON RULE: Escape every LaTeX backslash inside JSON strings as double backslashes (e.g. \\frac{1}{2}, \\sigma, \\alpha, \\theta), and use standard JSON newlines (\n) for line breaks (NOT \\n). Never emit unescaped single backslashes inside JSON strings.
 Return ONLY valid JSON matching this structure:
 {
   "title": "${subjectName} - ${mode === 'END_SEM' ? 'Predicted End-Semester Paper' : mode === 'MT1' ? 'Mid-Term 1 Exam' : 'Mid-Term 2 Exam'}",

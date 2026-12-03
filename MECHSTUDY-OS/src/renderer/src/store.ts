@@ -50,6 +50,7 @@ interface AppState {
   splitDocId: number | null;
   splitPage: number | null;
   activeExamMode: 'RTU' | 'GATE' | 'IIT';
+  examModeChosenThisLaunch: boolean;
   pendingTopicId: number | null;
   pendingPracticeSubject: string | null;
   quickNote: { open: boolean; documentId?: number; page?: number } | null;
@@ -73,6 +74,7 @@ interface AppState {
   boot(): void;
   setPage(page: PageId): void;
   setActiveExamMode(mode: 'RTU' | 'GATE' | 'IIT'): void;
+  confirmStartupMode(mode: 'RTU' | 'GATE'): void;
   setExamActive(active: boolean): void;
   invalidatePyqs(): void;
   openDocument(id: number, page?: number): void;
@@ -177,6 +179,7 @@ export const useApp = create<AppState>((set, get) => ({
   splitDocId: null,
   splitPage: null,
   activeExamMode: read<'RTU' | 'GATE' | 'IIT'>(LS.activeExamMode, 'RTU'),
+  examModeChosenThisLaunch: false,
   pendingTopicId: null,
   pendingPracticeSubject: null,
   quickNote: null,
@@ -279,6 +282,25 @@ export const useApp = create<AppState>((set, get) => ({
 
       return {
         activeExamMode: mode,
+        examModeChosenThisLaunch: true,
+        page: nextPage,
+        timer: { ...state.timer, examTarget: mode },
+      };
+    });
+  },
+
+  confirmStartupMode(mode) {
+    write(LS.activeExamMode, mode);
+    applyExamModeTheme(mode);
+    set(state => {
+      let nextPage = state.page;
+      if (mode === 'RTU' && (state.page === 'gate' || state.page === 'iit')) nextPage = 'rtu';
+      else if (mode === 'GATE' && (state.page === 'rtu' || state.page === 'iit')) nextPage = 'gate';
+      if (nextPage !== state.page) write(LS.page, nextPage);
+
+      return {
+        activeExamMode: mode,
+        examModeChosenThisLaunch: true,
         page: nextPage,
         timer: { ...state.timer, examTarget: mode },
       };

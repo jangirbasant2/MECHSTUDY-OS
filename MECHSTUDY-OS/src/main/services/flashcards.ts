@@ -555,6 +555,66 @@ export async function generateSubjectFlashcardSheets(options: {
     questionCreated++;
   }
 
+  // Also pull GATE PYQs for GATE subjects
+  if (options.examType === 'GATE') {
+    const cleanSec = cleanSubject.replace(/^Section \d+:\s*/i, '');
+    const gatePyqs = all<any>(
+      `SELECT id, year, question_number, type, question_text, options_json, answer_key,
+              nat_range_start, nat_range_end, marks, solution_text, section, subject_name
+       FROM gate_pyqs
+       WHERE subject_id = ?
+          OR subject_name LIKE ?
+          OR section LIKE ?
+          OR ( ? LIKE '%General Aptitude%' AND section = 'GA' )
+       ORDER BY year DESC, question_number ASC
+       LIMIT 10`,
+      subjectMeta.subject_id,
+      `%${cleanSec.split(' ')[0]}%`,
+      `%${cleanSec.split(' ')[0]}%`,
+      cleanSubject
+    );
+
+    for (const gp of gatePyqs) {
+      const srcId = `gate_pyq_${gp.id}`;
+      const exists = get<{ id: number }>(
+        "SELECT id FROM flashcards WHERE source_type = 'SUBJECT_QUESTION' AND source_id = ?",
+        srcId
+      );
+      if (exists) continue;
+
+      let front = gp.question_text;
+      if (gp.options_json) {
+        try {
+          const opts = JSON.parse(gp.options_json);
+          if (Array.isArray(opts) && opts.length > 0) {
+            front += '\n\n' + opts.map((o: string, idx: number) => `(${String.fromCharCode(65 + idx)}) ${o}`).join('\n');
+          }
+        } catch { /* ignore */ }
+      }
+      const ans =
+        gp.answer_key ||
+        (gp.nat_range_start !== null && gp.nat_range_start !== undefined
+          ? `${gp.nat_range_start}${gp.nat_range_end && gp.nat_range_end !== gp.nat_range_start ? ` to ${gp.nat_range_end}` : ''}`
+          : 'See solution');
+      const back = `**Answer:** ${ans}\n\n${gp.solution_text || 'Verify governing equations, boundary conditions, and SI units.'}`;
+
+      createFlashcard({
+        source_type: 'SUBJECT_QUESTION',
+        deck_mode: 'QUESTION_REVISION',
+        source_id: srcId,
+        title: `[GATE ${gp.year || ''} · ${gp.type || 'MCQ'} · ${gp.marks || 1}M] Q${gp.question_number || gp.id}`,
+        front,
+        back,
+        subject_name: cleanSubject,
+        topic_name: gp.section || cleanSec,
+        exam_type: 'GATE',
+        semester: 0,
+        unit_number: 1,
+      });
+      questionCreated++;
+    }
+  }
+
   // Also pull RTU PYQs for this subject if RTU
   const rtuPyqs = all<any>(
     `SELECT id, part, year, question_number, question_text, marks, unit_number, model_solution

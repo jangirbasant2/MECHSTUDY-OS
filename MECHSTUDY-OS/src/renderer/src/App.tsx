@@ -33,6 +33,7 @@ import { AdminPage } from './pages/AdminPage';
 import { UpgradeNotesModal } from './components/UpgradeNotesModal';
 import { QuickGuideModal } from './components/QuickGuideModal';
 import { PageHubBar } from './components/PageHubBar';
+import { StartupModeModal } from './components/StartupModeModal';
 
 export function App() {
   const page = useApp(s => s.page);
@@ -206,6 +207,7 @@ export function App() {
       </div>
       <UpgradeNotesModal />
       <QuickGuideModal />
+      <StartupModeModal />
 
       {/* ---- layout recovery controls (always reachable) ---- */}
 
