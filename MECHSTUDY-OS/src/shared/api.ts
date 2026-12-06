@@ -18,6 +18,7 @@ import type {
   FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
   DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent,
   CloudEmailSyncSettings, CloudEmailSyncResult, CloudEmailPingResult,
+  LectureRow, CreateLectureInput, LectureDndStatus,
   ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
 } from './types';
@@ -320,6 +321,16 @@ export interface MechStudyApi {
   reader: {
     getSettings(): Promise<ReaderSettings>;
     updateSettings(patch: Partial<ReaderSettings>): Promise<boolean>;
+  };
+  lectures: {
+    list(filter?: { mode?: 'RTU' | 'GATE'; semester?: number; subjectId?: number; unitId?: number }): Promise<LectureRow[]>;
+    pickFiles(): Promise<string[]>;
+    add(items: CreateLectureInput[]): Promise<LectureRow[]>;
+    updateProgress(id: number, patch: { lastPositionSec?: number; durationSec?: number; isWatched?: boolean }): Promise<LectureRow | undefined>;
+    updateMeta(id: number, patch: { title?: string; chapterName?: string; subjectId?: number | null; unitId?: number | null; semester?: number | null }): Promise<LectureRow | undefined>;
+    delete(id: number): Promise<boolean>;
+    setDnd(active: boolean): Promise<LectureDndStatus>;
+    getDnd(): Promise<LectureDndStatus>;
   };
   gamification: {
     getProfile(): Promise<UserProfile>;

@@ -926,5 +926,28 @@ ALTER TABLE flashcards ADD COLUMN deck_mode TEXT NOT NULL DEFAULT 'CONCEPT_REVIS
 CREATE INDEX IF NOT EXISTS idx_flashcards_deck_mode ON flashcards(deck_mode);
 UPDATE flashcards SET deck_mode = 'QUESTION_REVISION' WHERE source_type IN ('GATE_MISTAKE', 'WEAK_TOPIC');
 `
+  },
+  {
+    version: 18,
+    name: 'lectures_module',
+    sql: `
+CREATE TABLE IF NOT EXISTS lectures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode TEXT NOT NULL DEFAULT 'RTU',
+  semester INTEGER,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  chapter_name TEXT NOT NULL DEFAULT 'General',
+  title TEXT NOT NULL,
+  file_path TEXT NOT NULL UNIQUE,
+  duration_sec INTEGER NOT NULL DEFAULT 0,
+  last_position_sec INTEGER NOT NULL DEFAULT 0,
+  is_watched INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_lectures_mode ON lectures(mode);
+CREATE INDEX IF NOT EXISTS idx_lectures_subject ON lectures(subject_id);
+CREATE INDEX IF NOT EXISTS idx_lectures_unit ON lectures(unit_id);
+`
   }
 ];

@@ -2,7 +2,7 @@ import React from 'react';
 import {
   Home, Library, BookOpen, GraduationCap, CalendarDays, FileText, StickyNote,
   Repeat2, CircleHelp, Search, BarChart3, FolderInput, Settings, ChevronLeft,
-  ChevronRight, Star, Sparkles, Bot, Award, Sigma, Shield, LogIn, LogOut,
+  ChevronRight, Star, Sparkles, Bot, Award, Sigma, Shield, LogIn, LogOut, PlayCircle,
 } from 'lucide-react';
 import { useApp, type PageId } from '../store';
 import { api } from '../lib/api';
@@ -18,6 +18,7 @@ interface NavItem {
 const PRIMARY: NavItem[] = [
   { id: 'home', label: 'Home', icon: Home, hint: 'Dashboard & Quick Start' },
   { id: 'library', label: 'My Library', icon: Library },
+  { id: 'lectures', label: 'Lectures', icon: PlayCircle, hint: 'Subject video lectures & Focus player' },
   { id: 'reader', label: 'PDF Reader', icon: BookOpen },
   { id: 'notes', label: 'My Notes', icon: StickyNote },
 ];
@@ -70,6 +71,12 @@ export function Sidebar() {
       icon: Library,
       hint: 'PDFs, notes & folder import',
       matchPages: ['library', 'import', 'notes', 'reader'],
+    },
+    {
+      id: 'lectures',
+      label: 'Lectures',
+      icon: PlayCircle,
+      hint: 'Watch local lecture videos with Focus DND',
     },
     { id: 'ai', label: 'AI Tutor', icon: Bot, hint: 'Ask doubts & find pages' },
     {

@@ -1,6 +1,7 @@
 import { Notification, BrowserWindow } from 'electron';
 import { all, get, getSetting, setSetting } from '../db';
 import { checkAndDispatchDailyEmail } from './emailService';
+import { isLectureDndActive } from './dnd';
 import {
   getCloudEmailSyncSettings,
   syncWithCloudEmailAssistant,
@@ -139,6 +140,9 @@ export function buildTodayReminder(): ReminderNotificationPayload {
 }
 
 export function showStudyNotification(payload: ReminderNotificationPayload): boolean {
+  if (isLectureDndActive()) {
+    return false;
+  }
   if (!Notification.isSupported()) {
     return false;
   }
@@ -177,6 +181,7 @@ function isQuietTime(currentTime: string, quietStart: string, quietEnd: string):
 }
 
 export function checkAndTriggerReminder(): boolean {
+  if (isLectureDndActive()) return false;
   const settings = getReminderSettings();
   if (!settings.enabled) return false;
 

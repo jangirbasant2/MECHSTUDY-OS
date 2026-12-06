@@ -3,7 +3,7 @@ import type { AppUser } from '../../shared/types';
 import { api } from './lib/api';
 
 export type PageId =
-  | 'home' | 'library' | 'rtu' | 'gate' | 'iit' | 'planner' | 'reader' | 'notes'
+  | 'home' | 'library' | 'lectures' | 'rtu' | 'gate' | 'iit' | 'planner' | 'reader' | 'notes'
   | 'revision' | 'practice' | 'exam' | 'formulas' | 'search' | 'analytics' | 'import' | 'settings' | 'ai' | 'profile' | 'login' | 'admin';
 
 export interface Toast {
@@ -58,6 +58,7 @@ interface AppState {
   toasts: Toast[];
 
   examActive: boolean;
+  isLecturePlaying: boolean;
   pyqVersion: number;
 
   /* ---- authentication & licensing state -------------------------- */
@@ -76,6 +77,7 @@ interface AppState {
   setActiveExamMode(mode: 'RTU' | 'GATE' | 'IIT'): void;
   confirmStartupMode(mode: 'RTU' | 'GATE'): void;
   setExamActive(active: boolean): void;
+  setLecturePlaying(playing: boolean): void;
   invalidatePyqs(): void;
   openDocument(id: number, page?: number): void;
   openTopic(topicId: number, examType: 'GATE' | 'IIT' | 'RTU'): void;
@@ -186,6 +188,7 @@ export const useApp = create<AppState>((set, get) => ({
   timer: read<TimerState>(LS.timer, defaultTimer),
   toasts: [],
   examActive: false,
+  isLecturePlaying: false,
   pyqVersion: 0,
 
   currentUser: null,
@@ -223,6 +226,10 @@ export const useApp = create<AppState>((set, get) => ({
 
   setExamActive(active: boolean) {
     set({ examActive: active });
+  },
+
+  setLecturePlaying(playing: boolean) {
+    set({ isLecturePlaying: Boolean(playing) });
   },
 
   invalidatePyqs() {
@@ -438,6 +445,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   toast(message, kind = 'info') {
+    if (get().isLecturePlaying) return;
     const id = ++toastSeq;
     set(s => ({ toasts: [...s.toasts, { id, message, kind }] }));
     window.setTimeout(() => {

@@ -12,6 +12,7 @@ import { api } from './lib/api';
 
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
+import { LecturesPage } from './pages/LecturesPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { NotesPage } from './pages/NotesPage';
 import { RtuPage } from './pages/RtuPage';
@@ -64,6 +65,7 @@ export function App() {
 
   const inReader = page === 'reader';
   const examActive = useApp(s => s.examActive);
+  const isLecturePlaying = useApp(s => s.isLecturePlaying);
   // Focus mode applies to reader focus or distraction-free exam sessions.
   const chromeHidden = (inReader && readerFocus) || examActive;
   const showSidebar = sidebarVisible && !chromeHidden;
@@ -138,6 +140,7 @@ export function App() {
   React.useEffect(() => {
     if (!window.api?.reminders) return;
     const unsub = api.reminders.onStartSession(async (payload) => {
+      if (useApp.getState().isLecturePlaying) return;
       toast(`Study session started: ${payload.subjectName || 'Study'} - ${payload.topicTitle || 'Session'}`, 'info');
       try {
         const sid = await api.sessions.start({
@@ -171,6 +174,7 @@ export function App() {
     switch (page) {
       case 'home': return <HomePage />;
       case 'library': return <LibraryPage />;
+      case 'lectures': return <LecturesPage />;
       case 'reader': return <ReaderPage />;
       case 'notes': return <NotesPage />;
       case 'rtu': return <RtuPage />;
@@ -263,7 +267,7 @@ export function App() {
       <QuickNoteDialog />
       <GateCalculator />
 
-      {!examActive && (
+      {!examActive && !isLecturePlaying && (
         <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[340px] flex-col gap-2">
           {toasts.map(t => (
             <div

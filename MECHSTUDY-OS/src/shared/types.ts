@@ -1098,6 +1098,42 @@ export interface CloudEmailPingResult {
   lastReplyHandledAt?: string | null;
 }
 
+export interface LectureRow {
+  id: number;
+  mode: 'RTU' | 'GATE';
+  semester: number | null;
+  subject_id: number | null;
+  unit_id: number | null;
+  chapter_name: string;
+  title: string;
+  file_path: string;
+  duration_sec: number;
+  last_position_sec: number;
+  is_watched: number;
+  created_at: string;
+  subject_name?: string | null;
+  subject_code?: string | null;
+  unit_number?: number | null;
+  unit_title?: string | null;
+  file_exists?: boolean;
+}
+
+export interface CreateLectureInput {
+  mode: 'RTU' | 'GATE';
+  semester?: number | null;
+  subjectId?: number | null;
+  unitId?: number | null;
+  chapterName?: string;
+  title?: string;
+  filePath: string;
+}
+
+export interface LectureDndStatus {
+  active: boolean;
+  osFocusSupported: boolean;
+  osFocusApplied: boolean;
+}
+
 export interface ExamHalvingPlanRequest {
   examName: string;
   examDate: string; // "YYYY-MM-DD"

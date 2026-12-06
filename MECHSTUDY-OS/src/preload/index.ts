@@ -338,6 +338,16 @@ const api: MechStudyApi = {
     getSettings: () => invoke('reader:getSettings'),
     updateSettings: (patch: any) => invoke('reader:updateSettings', { patch }),
   },
+  lectures: {
+    list: (filter?: any) => invoke('lectures:list', filter),
+    pickFiles: () => invoke('lectures:pickFiles'),
+    add: (items: any[]) => invoke('lectures:add', { items }),
+    updateProgress: (id: number, patch: any) => invoke('lectures:updateProgress', { id, patch }),
+    updateMeta: (id: number, patch: any) => invoke('lectures:updateMeta', { id, patch }),
+    delete: (id: number) => invoke('lectures:delete', { id }),
+    setDnd: (active: boolean) => invoke('lectures:setDnd', { active }),
+    getDnd: () => invoke('lectures:getDnd'),
+  },
   gamification: {
     getProfile: () => invoke('gamification:getProfile'),
     getTrophies: () => invoke('gamification:getTrophies'),

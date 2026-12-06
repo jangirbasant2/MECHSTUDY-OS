@@ -96,6 +96,10 @@ import {
   getEmailSettings, updateEmailSettings, previewTodayPlanEmail, sendTodayPlanEmail, testSmtpConnection,
 } from './services/emailService';
 import {
+  listLectures, addLectures, updateLectureProgress, updateLectureMeta, deleteLecture,
+} from './services/lectures';
+import { setLectureDndMode, isLectureDndActive } from './services/dnd';
+import {
   getCloudEmailSyncSettings,
   updateCloudEmailSyncSettings,
   regenerateCloudSyncToken,
@@ -842,6 +846,27 @@ export function registerIpc(): void {
     updateReaderSettings(patch ?? {});
     return true;
   });
+
+  /* ---------------- lectures & focus DND ---------------- */
+  handle('lectures:list', (filter) => listLectures(filter ?? undefined));
+  handle('lectures:pickFiles', async () => {
+    const res = await dialog.showOpenDialog(mainWindow ?? undefined!, {
+      title: 'Select Study Lecture Video(s)',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Study Videos', extensions: ['mp4', 'webm', 'mkv', 'mov', 'm4v'] }],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+  handle('lectures:add', ({ items }) => addLectures(Array.isArray(items) ? items : []));
+  handle('lectures:updateProgress', ({ id, patch }) => updateLectureProgress(Number(id), patch ?? {}));
+  handle('lectures:updateMeta', ({ id, patch }) => updateLectureMeta(Number(id), patch ?? {}));
+  handle('lectures:delete', ({ id }) => deleteLecture(Number(id)));
+  handle('lectures:setDnd', ({ active }) => setLectureDndMode(Boolean(active)));
+  handle('lectures:getDnd', () => ({
+    active: isLectureDndActive(),
+    osFocusSupported: process.platform === 'win32',
+    osFocusApplied: isLectureDndActive() && process.platform === 'win32',
+  }));
 
   /* ---------------- database maintenance ---------------- */
   handle('db:stats', () => ({

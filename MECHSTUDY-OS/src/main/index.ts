@@ -21,6 +21,9 @@ import { destroyOcrWindow } from './services/ocrRender';
 import { cleanupExpiredScreenshots } from './services/ai/temporaryScreenshots';
 import { startReminderScheduler, stopReminderScheduler } from './services/reminder';
 import { indexAllTextLayers } from './services/indexer';
+import { getLectureById } from './services/lectures';
+import { serveLectureVideoRequest } from './services/lecturesHelpers';
+import { restoreOsDndOnQuit } from './services/dnd';
 
 app.setName('MECHSTUDY OS');
 app.setAppUserModelId('com.mechstudy.os');
@@ -250,6 +253,7 @@ function applyContentSecurityPolicy(): void {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
+    "media-src 'self' mechstudy:",
     "connect-src 'self' mechstudy: data: blob:",
     "object-src 'none'",
     "base-uri 'none'",
@@ -267,11 +271,14 @@ function applyContentSecurityPolicy(): void {
   });
 }
 
-/** Serve PDFs to the renderer without exposing filesystem paths to web code. */
+/** Serve PDFs and local lecture videos to the renderer without exposing filesystem paths to web code. */
 function registerPdfProtocol(): void {
   protocol.handle('mechstudy', async (request) => {
     try {
       const url = new URL(request.url);
+      if (url.hostname === 'video') {
+        return await serveLectureVideoRequest(request, (id) => getLectureById(id));
+      }
       if (url.hostname !== 'doc') {
         return new Response('Not found', { status: 404 });
       }
@@ -381,6 +388,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (e) => {
   console.log('[main] app before-quit fired');
   stopReminderScheduler();
+  restoreOsDndOnQuit();
   destroyOcrWindow();
 });
 
