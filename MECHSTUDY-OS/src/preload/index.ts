@@ -345,6 +345,8 @@ const api: MechStudyApi = {
     updateProgress: (id: number, patch: any) => invoke('lectures:updateProgress', { id, patch }),
     updateMeta: (id: number, patch: any) => invoke('lectures:updateMeta', { id, patch }),
     delete: (id: number) => invoke('lectures:delete', { id }),
+    analyzeVideo: (filePath: string) => invoke('lectures:analyzeVideo', { filePath }),
+    onAnalyzeProgress: (cb: (progress: any) => void) => subscribe('lectures:analyzeProgress', cb),
     setDnd: (active: boolean) => invoke('lectures:setDnd', { active }),
     getDnd: () => invoke('lectures:getDnd'),
   },

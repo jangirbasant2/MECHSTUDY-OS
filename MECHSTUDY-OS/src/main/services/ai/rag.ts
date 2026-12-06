@@ -1,6 +1,13 @@
 import { all, get } from '../../db';
 import { search } from '../search';
 import { checkDocumentLock } from '../library';
+import {
+  parseLibraryQueryIntent,
+  classifyNoteType,
+  docMatchesSubjectKey,
+  isDocExcludedBySubjects,
+  SUBJECT_ALIAS_MAP,
+} from './libraryRetrieval';
 import type { AiCitation } from '../../../shared/types';
 
 export interface RagResult {
@@ -22,6 +29,7 @@ export interface SyllabusEntityMatch {
 }
 
 export function searchSyllabusEntities(query: string, limit = 5): SyllabusEntityMatch[] {
+  const intent = parseLibraryQueryIntent(query);
   const terms = extractSubstantiveTerms(query);
   if (terms.length === 0) return [];
 
@@ -34,9 +42,23 @@ export function searchSyllabusEntities(query: string, limit = 5): SyllabusEntity
       WHERE fts_syllabus MATCH ?
       ORDER BY rank
       LIMIT ?
-    `, fq, limit);
+    `, fq, limit * 3);
 
-    return rows.map(r => ({
+    const mapped = rows
+      .filter(r => {
+        if (r.subject_code === '3ME1-02' || r.subject_code === '4ME1-02' || /technical\s+communication/i.test(r.subject_name || '')) {
+          return false;
+        }
+        const fakeDoc = { subject_code: r.subject_code, subject_name: r.subject_name, filename: '', rel_path: '' };
+        if (isDocExcludedBySubjects(fakeDoc, intent.excludedSubjects)) return false;
+        if (intent.subjectKey) {
+          return docMatchesSubjectKey(fakeDoc, intent.subjectKey);
+        }
+        return true;
+      })
+      .slice(0, limit);
+
+    return mapped.map(r => ({
       topicId: r.topic_id,
       subjectCode: r.subject_code,
       subjectName: r.subject_name,
@@ -68,10 +90,19 @@ const QUERY_STOPWORDS = new Set([
   'page', 'pages', 'question', 'questions', 'problem', 'problems', 'for', 'the', 'and', 'are'
 ]);
 
+const EXTRA_RETRIEVAL_STOPWORDS = new Set([
+  'detailed', 'detail', 'short', 'formula', 'quick', 'cheat', 'revision',
+  'not', 'without', 'except', 'exclude', 'excluding', 'avoid', 'instead',
+]);
+
 export function extractSubstantiveTerms(query: string): string[] {
-  const clean = query.trim().toLowerCase().replace(/["'*()^:{}[\]]/g, ' ');
+  const intent = parseLibraryQueryIntent(query);
+  const clean = intent.positiveQuery.trim().toLowerCase().replace(/["'*()^:{}[\]]/g, ' ');
   const rawTerms = clean.split(/\s+/).filter(t => t.length > 2);
-  const filtered = rawTerms.filter(t => !QUERY_STOPWORDS.has(t));
+  const filtered = rawTerms.filter(t => !QUERY_STOPWORDS.has(t) && !EXTRA_RETRIEVAL_STOPWORDS.has(t));
+  if (intent.subjectKey === 'MOS' && !filtered.some(t => t === 'solid' || t === 'solids' || t === 'strength')) {
+    filtered.push(...SUBJECT_ALIAS_MAP.MOS.defaultUnit1Terms.slice(0, 2));
+  }
   return filtered.length > 0 ? filtered : rawTerms;
 }
 
@@ -255,22 +286,39 @@ export async function retrieveRagContext(
   }
 
   // 2. Global search if more context needed
+  const ragIntent = parseLibraryQueryIntent(cleanQuery);
   if (contextParts.length < maxChunks) {
     const remaining = maxChunks - contextParts.length;
-    const hits = search(cleanQuery, remaining * 2);
+    const ftsInput = ragIntent.positiveQuery || cleanQuery;
+    const hits = search(ftsInput, remaining * 4);
     const pageHits = hits.filter(h => h.kind === 'page' && h.documentId && h.page);
     const noteHits = hits.filter(h => h.kind === 'note' && h.snippet);
 
-    for (const hit of pageHits.slice(0, remaining)) {
+    for (const hit of pageHits) {
+      if (contextParts.length >= maxChunks) break;
       if (!hit.documentId || !hit.page) continue;
       if (citations.some(c => c.documentId === hit.documentId && c.page === hit.page)) continue;
 
-      const pageData = get<{ text: string; filename: string; source: string; material_type?: string }>(`
-        SELECT dp.text, dp.source, d.filename, d.material_type
+      const pageData = get<{
+        text: string; filename: string; rel_path?: string; page_count?: number;
+        source: string; material_type?: string; subject_code?: string; subject_name?: string;
+      }>(`
+        SELECT dp.text, dp.source, d.filename, d.rel_path, d.page_count, d.material_type,
+               COALESCE(d.subject_code, s.code) AS subject_code, s.name AS subject_name
         FROM document_pages dp
         JOIN documents d ON d.id = dp.document_id
+        LEFT JOIN subjects s ON s.id = d.subject_id
         WHERE dp.document_id = ? AND dp.page = ?
       `, hit.documentId, hit.page);
+
+      if (pageData) {
+        if (pageData.page_count && pageData.page_count > 0 && hit.page > pageData.page_count) continue;
+        if (isDocExcludedBySubjects(pageData, ragIntent.excludedSubjects)) continue;
+        if (ragIntent.subjectKey && !docMatchesSubjectKey(pageData, ragIntent.subjectKey)) continue;
+        const noteType = classifyNoteType(pageData);
+        if (ragIntent.excludedNoteTypes.includes(noteType)) continue;
+        if (ragIntent.preferredNoteType === 'detailed' && noteType === 'short') continue;
+      }
 
       const pageLock = checkDocumentLock(pageData || { filename: hit.title });
       const fullText = pageData?.text || hit.snippet || '';

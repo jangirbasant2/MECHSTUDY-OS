@@ -70,8 +70,8 @@ export async function sha256File(path: string): Promise<string | null> {
 // heuristic only; it is recorded as subject_source='filename' and is never
 // treated as evidence that a PDF covers a syllabus topic.
 const FILENAME_HINTS: [RegExp, string][] = [
-  [/engineering mechanics/i, '3ME3-04'],
-  [/strength of materials|^som\b/i, '3ME4-07'],
+  [/strength of materials|mechanics of solids|\bsom\b|\bmos\b/i, '3ME4-07'],
+  [/engineering mechanics|applied mechanics/i, '3ME3-04'],
   [/thermodynamics|^td\b/i, '3ME4-05'],
   [/material science|engineering materials/i, '3ME4-06'],
   [/mathematics|maths/i, '3ME2-01'],
@@ -84,7 +84,8 @@ export function guessSubjectCode(filename: string): string | null {
 }
 
 export function guessMaterialType(filename: string, relPath: string): string {
-  if (/short notes/i.test(relPath)) return 'short_notes';
+  const combined = `${filename} ${relPath}`;
+  if (/(?:short|formula|quick|revision|cheat|summary)/i.test(combined)) return 'short_notes';
   if (/syllabus/i.test(filename)) return 'syllabus';
   if (/question|pyq|previous/i.test(filename)) return 'question_paper';
   if (/lab|manual/i.test(filename)) return 'lab_manual';

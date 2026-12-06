@@ -90,7 +90,7 @@ import {
 import {
   generateMasteryQuizWithGemini, generateFormulaPracticeNumerical, coachExamQuestionWithGemini,
   startVivaSessionWithGemini, evaluateVivaAnswerWithGemini, generateExamHalvingPlanWithGemini,
-  transcribeAudioWithGemini,
+  transcribeAudioWithGemini, analyzeLectureVideoWithGemini,
 } from './services/ai/gemini';
 import {
   getEmailSettings, updateEmailSettings, previewTodayPlanEmail, sendTodayPlanEmail, testSmtpConnection,
@@ -861,6 +861,11 @@ export function registerIpc(): void {
   handle('lectures:updateProgress', ({ id, patch }) => updateLectureProgress(Number(id), patch ?? {}));
   handle('lectures:updateMeta', ({ id, patch }) => updateLectureMeta(Number(id), patch ?? {}));
   handle('lectures:delete', ({ id }) => deleteLecture(Number(id)));
+  handle('lectures:analyzeVideo', ({ filePath }) =>
+    analyzeLectureVideoWithGemini(String(filePath ?? ''), (progress) => {
+      send('lectures:analyzeProgress', progress);
+    }),
+  );
   handle('lectures:setDnd', ({ active }) => setLectureDndMode(Boolean(active)));
   handle('lectures:getDnd', () => ({
     active: isLectureDndActive(),

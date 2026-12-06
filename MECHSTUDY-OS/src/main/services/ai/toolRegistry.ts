@@ -1,4 +1,4 @@
-import { all, get, run } from '../../db';
+import { all, get, run, getDb } from '../../db';
 import {
   listTasks, createTask, updateTask, deleteTask,
   startSession, endSession, tickSession, deleteSession, updateSession, getSession, listSessions, analyticsSummary,
@@ -11,6 +11,7 @@ import { listExamSessions } from '../exam';
 import { getAiSettings } from './settings';
 import { getConversationDocuments, attachDocumentToConversation } from './chat';
 import { analyzeDocumentForTopic, getDocumentProcessingStatus } from './documentProcessor';
+import { searchGroundedLibraryDocuments, type CanonicalSubjectKey } from './libraryRetrieval';
 
 export interface ToolDefinition {
   type: 'function';
@@ -528,6 +529,33 @@ export class ToolRegistry {
               page: { type: 'number', description: 'Page number (1-based).' },
             },
             required: ['documentId', 'page'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'search_library_documents',
+          description: 'Search the local SQLite PDF library with strict subject alias resolution (e.g. MOS vs Engineering Mechanics), negative-intent filtering (e.g. "not short notes", "not mechanics"), note_type classification (detailed vs short vs pyq), and verified FTS5 page matches. ALWAYS call this before recommending PDFs or page numbers.',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: {
+                type: 'string',
+                description: 'Full natural-language request or keywords, including any unit, subject, and exclusions.',
+              },
+              noteType: {
+                type: 'string',
+                enum: ['detailed', 'short', 'pyq'],
+                description: 'Optional explicit filter: "detailed" excludes short/formula sheets.',
+              },
+              subjectKey: {
+                type: 'string',
+                enum: ['MOS', 'EM', 'THERMO', 'MATH', 'MATSCI', 'FLUID', 'HT', 'TOM', 'MD', 'MFG', 'IE', 'MEFA'],
+                description: 'Optional canonical subject key (use MOS for Mechanics of Solids / SOM, EM for Engineering Mechanics).',
+              },
+            },
+            required: ['query'],
           },
         },
       },
@@ -1846,6 +1874,19 @@ export class ToolRegistry {
         };
       }
 
+      case 'search_library_documents': {
+        const q = String(args.query || '').trim();
+        const override: any = {};
+        if (args.noteType === 'detailed' || args.noteType === 'short' || args.noteType === 'pyq') {
+          override.preferredNoteType = args.noteType;
+          if (args.noteType === 'detailed') override.excludedNoteTypes = ['short'];
+        }
+        if (typeof args.subjectKey === 'string' && args.subjectKey) {
+          override.subjectKey = args.subjectKey as CanonicalSubjectKey;
+        }
+        return searchGroundedLibraryDocuments(getDb(), q, Object.keys(override).length ? override : undefined);
+      }
+
       case 'get_document_details': {
         const docId = Number(args.documentId);
         const doc = get<any>(`
@@ -1889,21 +1930,29 @@ export class ToolRegistry {
           ? analysis.pageMatches.map((m: any) => typeof m === 'number' ? m : m.page).filter(Boolean).sort((a: number, b: number) => a - b)
           : [];
 
-        const start = analysis.pageStart || (rawPages.length > 0 ? rawPages[0] : 16);
-        const end = analysis.pageEnd ? Math.min(analysis.pageEnd, start + 35) : (start + 30);
-        const topPages = rawPages.slice(0, 8);
+        const docMeta = get<{ page_count: number | null }>('SELECT page_count FROM documents WHERE id = ?', docId);
+        const maxP = docMeta?.page_count && docMeta.page_count > 0 ? docMeta.page_count : 99999;
+        const verifiedRaw = rawPages.filter((p: number) => p >= 1 && p <= maxP);
+        const start = verifiedRaw.length > 0 ? verifiedRaw[0] : (analysis.pageStart && analysis.pageStart <= maxP ? analysis.pageStart : 1);
+        const end = verifiedRaw.length > 0
+          ? verifiedRaw[verifiedRaw.length - 1]
+          : (analysis.pageEnd && analysis.pageEnd <= maxP ? analysis.pageEnd : start);
+        const topPages = verifiedRaw.slice(0, 8);
 
         return {
           documentId: analysis.documentId,
           filename: analysis.filename,
           topicQuery: analysis.topicQuery,
-          recommendedPageRange: `Pages ${start} to ${end}`,
+          verifiedPagesAvailable: verifiedRaw.length > 0,
+          recommendedPageRange: verifiedRaw.length > 0 ? `Pages ${start} to ${end}` : 'Page 1 (exact topic pages not yet indexed)',
           pageStart: start,
           pageEnd: end,
-          estimatedPages: (end - start) + 1,
-          keyHighlightPages: topPages.length > 0 ? topPages : [start, start + 5, start + 12, start + 20],
+          estimatedPages: verifiedRaw.length > 0 ? (end - start) + 1 : null,
+          keyHighlightPages: topPages,
           clickableLink: `mechstudy://open-doc?id=${analysis.documentId}&page=${start}`,
-          summary: `Study "${topicQuery}" in ${analysis.filename} from Page ${start} to Page ${end}.`,
+          summary: verifiedRaw.length > 0
+            ? `Verified hits for "${topicQuery}" in ${analysis.filename}: Pages ${topPages.join(', ')}.`
+            : `No FTS5 page text indexed yet for "${topicQuery}" in ${analysis.filename}. Open Page 1 or run text indexing.`,
         };
       }
 

@@ -9,15 +9,21 @@ try {
 } catch {
   // Graceful fallback
 }
+import { existsSync, statSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { ToolDefinition } from './toolRegistry';
 import type {
   AiToolCall,
   ExamHalvingPlanRequest,
   ExamHalvingPlanResult,
-  ExamHalvingPlanDaySchedule
+  ExamHalvingPlanDaySchedule,
+  LectureVideoAnalysisProgress,
+  LectureVideoAnalysisResult,
 } from '../../../shared/types';
-import { setSetting, tx } from '../../db';
+import { all, setSetting, tx } from '../../db';
 import { createTask } from '../study';
+import { assertValidVideoPath, getVideoMimeType } from '../lecturesHelpers';
+import { redactSensitiveData } from '../redact';
 
 export interface ChatStreamGeminiOptions {
   apiKey?: string;
@@ -1418,6 +1424,248 @@ Return ONLY valid JSON:
     conceptCards: Array.isArray(parsed?.conceptCards) ? parsed.conceptCards : [],
     questionCards: Array.isArray(parsed?.questionCards) ? parsed.questionCards : [],
   };
+}
+
+/**
+ * Uploads a local lecture video temporarily to Gemini Files API (v1beta),
+ * classifies it against the real SQLite RTU/GATE syllabus catalog,
+ * and guarantees deletion of the remote file in `finally`.
+ */
+export async function analyzeLectureVideoWithGemini(
+  filePath: string,
+  onProgress?: (progress: LectureVideoAnalysisProgress) => void,
+  apiKey?: string,
+  model?: string,
+): Promise<LectureVideoAnalysisResult> {
+  const startedAt = Date.now();
+  const emit = (
+    stage: LectureVideoAnalysisProgress['stage'],
+    percent: number,
+    message: string,
+  ) => {
+    onProgress?.({
+      filePath,
+      stage,
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      message,
+      elapsedMs: Date.now() - startedAt,
+    });
+  };
+
+  emit('validating', 5, 'Validating video file...');
+  const safePath = assertValidVideoPath(filePath, 'lecture video');
+  if (!existsSync(safePath) || !statSync(safePath).isFile()) {
+    throw new Error(`Video file not found on disk: ${basename(safePath)}`);
+  }
+
+  const key = getEffectiveApiKey(apiKey);
+  if (!key) {
+    emit('error', 0, 'Google AI Studio API key is not configured.');
+    throw new Error('Google AI Studio API Key is not configured.');
+  }
+
+  // Load real syllabus catalog from SQLite (Technical Communication strictly excluded)
+  const catalogRows = all<{
+    exam_type: 'RTU' | 'GATE';
+    semester: number | null;
+    subject_id: number;
+    subject_code: string | null;
+    subject_name: string;
+    unit_id: number | null;
+    unit_number: number | null;
+    unit_title: string | null;
+  }>(`
+    SELECT v.exam_type, s.semester, s.id AS subject_id, s.code AS subject_code, s.name AS subject_name,
+           u.id AS unit_id, u.number AS unit_number, u.title AS unit_title
+    FROM subjects s
+    JOIN syllabus_versions v ON v.id = s.version_id
+    LEFT JOIN units u ON u.subject_id = s.id
+    WHERE v.exam_type IN ('RTU', 'GATE')
+      AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+      AND s.name NOT LIKE '%Technical Communication%'
+    ORDER BY v.exam_type, COALESCE(s.semester, 0), s.id, COALESCE(u.number, 0)
+  `);
+
+  const validSubjectIds = new Set<number>();
+  const validUnitToSubject = new Map<number, number>();
+  const subjectMeta = new Map<number, { mode: 'RTU' | 'GATE'; semester: number | null }>();
+
+  for (const r of catalogRows) {
+    validSubjectIds.add(r.subject_id);
+    subjectMeta.set(r.subject_id, { mode: r.exam_type, semester: r.semester });
+    if (r.unit_id) {
+      validUnitToSubject.set(r.unit_id, r.subject_id);
+    }
+  }
+
+  const catalogLines = catalogRows
+    .map(r => {
+      const semPart = r.semester ? `Sem ${r.semester} ` : '';
+      const unitPart = r.unit_id ? ` | unit_id=${r.unit_id} (Unit ${r.unit_number}: ${r.unit_title})` : '';
+      return `mode=${r.exam_type} ${semPart}| subject_id=${r.subject_id} [${r.subject_code || ''}] ${r.subject_name}${unitPart}`;
+    })
+    .join('\n');
+
+  const selectedModel = normalizeGeminiModel(model || getAiSettings().selectedModel);
+  const ai = getGeminiClient(key);
+  const mimeType = getVideoMimeType(safePath);
+
+  let uploadedName: string | null = null;
+  let uploadTick: NodeJS.Timeout | null = null;
+
+  try {
+    let uploadPct = 15;
+    emit('uploading', uploadPct, `Uploading "${basename(safePath)}" to Gemini...`);
+    uploadTick = setInterval(() => {
+      uploadPct = Math.min(44, uploadPct + 3);
+      emit('uploading', uploadPct, `Uploading "${basename(safePath)}" to Gemini...`);
+    }, 1000);
+
+    const uploaded = await ai.files.upload({
+      file: safePath,
+      config: {
+        mimeType,
+        displayName: basename(safePath),
+      },
+    });
+
+    if (uploadTick) {
+      clearInterval(uploadTick);
+      uploadTick = null;
+    }
+
+    if (!uploaded?.name) {
+      throw new Error('Gemini Files API did not return a file handle.');
+    }
+    uploadedName = uploaded.name;
+
+    // Wait for remote file processing state -> ACTIVE
+    let fileInfo = uploaded;
+    let pollCount = 0;
+    while (String(fileInfo.state || '').toUpperCase() === 'PROCESSING') {
+      if (pollCount >= 60) {
+        throw new Error('Timed out waiting for Gemini video processing.');
+      }
+      pollCount++;
+      const pct = Math.min(76, 50 + Math.round((pollCount / 15) * 24));
+      emit('processing', pct, 'Processing video frames & audio on Gemini...');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      fileInfo = await ai.files.get({ name: uploadedName });
+    }
+
+    if (String(fileInfo.state || '').toUpperCase() === 'FAILED') {
+      throw new Error('Gemini failed to process this video file.');
+    }
+
+    const fileUri = fileInfo.uri || uploaded.uri;
+    if (!fileUri) {
+      throw new Error('Gemini file URI unavailable after processing.');
+    }
+
+    emit('analyzing', 84, 'Analyzing lecture topics & matching syllabus...');
+
+    const prompt = `Analyze this Mechanical Engineering lecture video (filename: "${basename(safePath)}") and classify it into the EXACT matching subject and unit from the SQLite syllabus catalog below.
+
+OFFICIAL SYLLABUS CATALOG (USE THESE EXACT INTEGER IDs ONLY):
+${catalogLines}
+
+STRICT RULES:
+- Match based on both spoken/visual lecture content and concepts taught in the video.
+- Distinguish MOS / Strength of Materials / Mechanics of Solids strictly from Engineering Mechanics.
+- ONLY pick subject_id and unit_id values that appear verbatim in the catalog above (or null if truly unmatched).
+- Confidence should be a float between 0.0 and 1.0.
+- Return ONLY valid JSON matching this schema:
+{
+  "matched": true,
+  "mode": "RTU",
+  "semester": 3,
+  "subject_id": 12,
+  "unit_id": 45,
+  "chapter_name": "Concise Chapter / Topic Name",
+  "suggested_title": "Clear Lecture Title",
+  "confidence": 0.92,
+  "reason": "One-sentence explanation of why this video matches the selected subject and unit."
+}`;
+
+    const response = await ai.models.generateContent({
+      model: selectedModel,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { fileData: { fileUri, mimeType: fileInfo.mimeType || mimeType } },
+            { text: prompt },
+          ],
+        },
+      ],
+      config: {
+        temperature: 0.15,
+        maxOutputTokens: 1024,
+        responseMimeType: 'application/json',
+      },
+    });
+
+    const rawJson = response.text?.trim() || '{}';
+    const parsed = safeParseGeminiJson<any>(rawJson, 'lecture video classification');
+
+    const rawSubjectId = parsed?.subject_id !== null && parsed?.subject_id !== undefined ? Number(parsed.subject_id) : null;
+    const safeSubjectId = rawSubjectId && validSubjectIds.has(rawSubjectId) ? rawSubjectId : null;
+
+    const rawUnitId = parsed?.unit_id !== null && parsed?.unit_id !== undefined ? Number(parsed.unit_id) : null;
+    const safeUnitId =
+      rawUnitId && safeSubjectId && validUnitToSubject.get(rawUnitId) === safeSubjectId ? rawUnitId : null;
+
+    const meta = safeSubjectId ? subjectMeta.get(safeSubjectId) : undefined;
+    const safeMode: 'RTU' | 'GATE' = meta?.mode ?? (parsed?.mode === 'GATE' ? 'GATE' : 'RTU');
+    const safeSemester: number | null =
+      safeMode === 'RTU' ? (meta?.semester ?? (Number(parsed?.semester) > 0 ? Number(parsed.semester) : null)) : null;
+
+    const confidenceNum = Number(parsed?.confidence);
+    const safeConfidence = Number.isFinite(confidenceNum) ? Math.max(0, Math.min(1, confidenceNum)) : 0.75;
+
+    const result: LectureVideoAnalysisResult = {
+      matched: Boolean(parsed?.matched && safeSubjectId),
+      mode: safeMode,
+      semester: safeSemester,
+      subject_id: safeSubjectId,
+      unit_id: safeUnitId,
+      chapter_name: String(parsed?.chapter_name || 'General').trim().slice(0, 120) || 'General',
+      suggested_title:
+        String(parsed?.suggested_title || '').trim().slice(0, 180) ||
+        basename(safePath).replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '),
+      confidence: safeConfidence,
+      reason: String(parsed?.reason || 'Classified from lecture audio/visual content.').trim().slice(0, 300),
+    };
+
+    if (uploadedName) {
+      emit('cleanup', 94, 'Deleting temporary remote video file...');
+      const nameToDelete = uploadedName;
+      uploadedName = null;
+      try {
+        await ai.files.delete({ name: nameToDelete });
+      } catch (delErr) {
+        console.warn('[Gemini] Failed to delete temporary video file:', redactSensitiveData(String(delErr)));
+      }
+    }
+
+    emit('done', 100, 'Lecture classified cleanly.');
+    return result;
+  } catch (err) {
+    const safeMsg = redactSensitiveData(err instanceof Error ? err.message : String(err));
+    emit('error', 0, safeMsg);
+    throw new Error(safeMsg);
+  } finally {
+    if (uploadTick) clearInterval(uploadTick);
+    if (uploadedName) {
+      const nameToDelete = uploadedName;
+      uploadedName = null;
+      try {
+        await ai.files.delete({ name: nameToDelete });
+      } catch (delErr) {
+        console.warn('[Gemini] Failed to delete temporary video file:', redactSensitiveData(String(delErr)));
+      }
+    }
+  }
 }
 
 

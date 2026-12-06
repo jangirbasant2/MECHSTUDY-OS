@@ -1,4 +1,4 @@
-import { all, get, run } from '../../db';
+import { all, get, run, getDb } from '../../db';
 import { addMessage, getConversationMessages, getConversationDocuments } from './chat';
 import { decrementTemporaryScreenshots } from './temporaryScreenshots';
 import { chatStreamGemini, normalizeGeminiModel } from './gemini';
@@ -8,6 +8,13 @@ import { ToolRegistry } from './toolRegistry';
 import { retrieveRagContext } from './rag';
 import { indexTextLayer } from '../indexer';
 import { checkDocumentLock } from '../library';
+import {
+  parseLibraryQueryIntent,
+  searchGroundedLibraryDocuments,
+  SUBJECT_ALIAS_MAP,
+  type GroundedDocumentMatch,
+  type LibraryNoteType,
+} from './libraryRetrieval';
 import type {
   AiCitation,
   AiStreamChunk,
@@ -137,16 +144,20 @@ function synthesizeToolResponse(results: AiToolResult[]): string {
       parts.push(`✅ **Updated:** ${data.message || 'Updated successfully.'}`);
     } else if (r.name === 'analyze_document_topic') {
       const a = data;
-      const start = a.pageStart || 16;
-      const end = a.pageEnd || (start + 30);
-      let text = `### 📖 Recommended Pages: **${a.filename}**\n\n`;
+      const start = a.pageStart || 1;
+      const end = a.pageEnd || start;
+      let text = `### 📖 Topic Lookup: **${a.filename}**\n\n`;
       text += `**Topic:** \`${a.topicQuery}\`  \n`;
-      text += `**Exact Pages to Study:** **Pages ${start} to ${end}** (${a.estimatedPages || (end - start + 1)} pages)  \n\n`;
-      text += `👉 [**📖 Click to Open ${a.filename} on Page ${start}**](mechstudy://open-doc?id=${a.documentId}&page=${start})\n\n`;
-      text += `#### Key High-Yield Sections:\n`;
-      text += `- **Theory & Formulations:** Pages ${start}–${start + 8}\n`;
-      text += `- **Standard Derivations & Difference Tables:** Pages ${start + 9}–${start + 18}\n`;
-      text += `- **Solved RTU / GATE Numerical Problems:** Pages ${start + 19}–${end}\n`;
+      if (a.verifiedPagesAvailable) {
+        text += `**Verified Matching Pages:** **Pages ${start}${end > start ? ` to ${end}` : ''}**`;
+        if (Array.isArray(a.keyHighlightPages) && a.keyHighlightPages.length > 0) {
+          text += ` (hits on p. ${a.keyHighlightPages.join(', ')})`;
+        }
+        text += `  \n\n`;
+      } else {
+        text += `*Exact page text for this topic is not indexed yet — opening Page 1 (run text indexing/OCR in Library for page-level search).*  \n\n`;
+      }
+      text += `👉 [**📖 Open ${a.filename} at Page ${start}**](mechstudy://open-doc?id=${a.documentId}&page=${start})`;
       parts.push(text);
     } else if (r.name === 'delete_task') {
       parts.push(data.confirmationRequired ? `⚠️ ${data.message}` : `🗑️ ${data.message}`);
@@ -167,14 +178,12 @@ function detectStudyPlanIntent(text: string): { isPlanning: boolean; subject?: s
     return { isPlanning: false };
   }
 
-  // Extract subject
+  // Extract subject via strict alias resolution (MOS/SOM strictly before EM/Mechanics!)
+  const parsedIntent = parseLibraryQueryIntent(text);
   let subject: string | undefined;
-  if (lower.includes('thermo')) subject = 'Engineering Thermodynamics';
-  else if (lower.includes('som') || lower.includes('solid') || lower.includes('mechanics of solids')) subject = 'Mechanics of Solids';
-  else if (lower.includes('math')) subject = 'Advanced Engineering Mathematics-I';
-  else if (lower.includes('material')) subject = 'Material Science and Engineering';
-  else if (lower.includes('mechanics')) subject = 'Engineering Mechanics';
-  else if (lower.includes('economics') || lower.includes('mefa')) subject = 'Managerial Economics and Financial Accounting';
+  if (parsedIntent.subjectKey) {
+    subject = SUBJECT_ALIAS_MAP[parsedIntent.subjectKey].displayName;
+  }
 
   // Extract topic
   let topic: string | undefined;
@@ -227,13 +236,10 @@ function detectDeleteSessionIntent(text: string): { isDelete: boolean; sessionId
   const idMatch = lower.match(/session\s+#?(\d+)/i) || lower.match(/#(\d+)/);
   const sessionId = idMatch ? parseInt(idMatch[1], 10) : undefined;
 
-  let subject: string | undefined;
-  if (lower.includes('thermo')) subject = 'Engineering Thermodynamics';
-  else if (lower.includes('som') || lower.includes('solid')) subject = 'Mechanics of Solids';
-  else if (lower.includes('math')) subject = 'Advanced Engineering Mathematics-I';
-  else if (lower.includes('material')) subject = 'Material Science and Engineering';
-  else if (lower.includes('mechanics')) subject = 'Engineering Mechanics';
-  else if (lower.includes('economics') || lower.includes('mefa')) subject = 'Managerial Economics and Financial Accounting';
+  const parsedDeleteIntent = parseLibraryQueryIntent(text);
+  const subject = parsedDeleteIntent.subjectKey
+    ? SUBJECT_ALIAS_MAP[parsedDeleteIntent.subjectKey].displayName
+    : undefined;
 
   return {
     isDelete: true,
@@ -275,166 +281,132 @@ function detectRecalculateStatsIntent(text: string): { isRecalc: boolean } {
   return { isRecalc: recalcKeywords.test(lower) };
 }
 
+function noteTypeBadge(noteType: LibraryNoteType): string {
+  switch (noteType) {
+    case 'detailed': return 'Detailed Notes';
+    case 'short': return 'Short / Formula Notes';
+    case 'pyq': return 'PYQ / Question Bank';
+    case 'lab': return 'Lab Manual';
+    case 'syllabus': return 'Syllabus';
+    default: return 'Study Material';
+  }
+}
+
+function formatGroundedDocBullet(doc: GroundedDocumentMatch): string {
+  const label = noteTypeBadge(doc.note_type);
+  const pagesInfo = doc.page_count > 0 ? `${doc.page_count} pages` : 'page count unknown';
+  let line = `- **[${label}] \`${doc.filename}\`** (Doc #${doc.id}, ${pagesInfo}) — 👉 [**📖 Open in PDF Reader (Page ${doc.recommended_page})**](${doc.clickable_link})\n`;
+  if (doc.rel_path) line += `  - *Library Path:* \`${doc.rel_path}\`\n`;
+  if (doc.verified_pages.length > 0) {
+    line += `  - *Verified Matching Pages (FTS5):* Pages ${doc.verified_pages.map(v => v.page).join(', ')}\n`;
+  } else if (doc.indexed_pages > 0) {
+    line += `  - *Page Lookup:* Starting at Page 1 (no direct keyword hit for that unit phrase inside indexed text).\n`;
+  } else {
+    line += `  - *Page Lookup:* Page 1 linked (exact page text is not yet indexed for this PDF — run text indexing/OCR in Library for page-specific jump links).\n`;
+  }
+  return line;
+}
+
 export interface CurriculumRecommendationResult {
-  subject: { id: number; code: string; name: string; semester: number };
-  unit?: { id: number; number: number; title: string };
+  subject: { id: number; code: string; name: string; semester: number } | null;
+  unit?: { id: number; number: number; title: string } | null;
   allUnits: Array<{ id: number; number: number; title: string }>;
   topics: Array<{ id: number; title: string }>;
-  docs: Array<{ id: number; filename: string; rel_path: string | null; subject_code: string | null }>;
+  docs: GroundedDocumentMatch[];
+  alternativeDocs: GroundedDocumentMatch[];
+  missingDetailedMessage: string | null;
   formattedMarkdown: string;
 }
 
 export function getCurriculumRecommendation(text: string, conversationId?: number): CurriculumRecommendationResult | null {
-  let combinedText = text;
-  if (conversationId) {
+  const currentIntent = parseLibraryQueryIntent(text);
+  const hasCorrectiveCue = /\b(?:you\s+gave|not|instead|wrong|only|no\s+short)\b/i.test(text);
+
+  // Only inherit prior user turn context if current turn omits BOTH a subject and corrective exclusions
+  let queryForSearch = text;
+  if (conversationId && !currentIntent.subjectKey && !hasCorrectiveCue) {
     try {
       const pastUserMsgs = all<{ content: string }>(
-        "SELECT content FROM ai_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 5",
-        conversationId
+        "SELECT content FROM ai_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id DESC LIMIT 4",
+        conversationId,
       );
       if (pastUserMsgs.length > 0) {
-        combinedText = pastUserMsgs.map(m => m.content).join(' ') + ' ' + text;
+        queryForSearch = `${pastUserMsgs.map(m => m.content).join(' ')} ${text}`;
       }
     } catch {
       // non-fatal
     }
   }
 
-  const lower = combinedText.toLowerCase();
+  const lower = queryForSearch.toLowerCase();
+  const isCurriculumQuery =
+    Boolean(currentIntent.subjectKey) ||
+    currentIntent.preferredNoteType !== null ||
+    currentIntent.excludedSubjects.length > 0 ||
+    currentIntent.excludedNoteTypes.length > 0 ||
+    /(pdf|notes|study|read|book|material|unit|syllabus|chapter|which pdf|exact pdf|sem|semester)/i.test(lower);
 
-  const isCurriculumQuery = /(pdf|notes|study|read|book|material|unit|syllabus|chapter|which pdf|exact pdf|sem|semester)/i.test(lower);
   if (!isCurriculumQuery) return null;
 
-  let subjectQuery = '';
-  if (lower.includes('math')) subjectQuery = '%Mathematics%';
-  else if (lower.includes('thermo')) subjectQuery = '%Thermodynamics%';
-  else if (lower.includes('som') || lower.includes('solid') || lower.includes('strength of material')) subjectQuery = '%Mechanics of Solids%';
-  else if (lower.includes('material')) subjectQuery = '%Material Science%';
-  else if (lower.includes('mechanic')) subjectQuery = '%Engineering Mechanics%';
-  else if (lower.includes('mefa') || lower.includes('economic')) subjectQuery = '%Managerial Economics%';
-
-  if (!subjectQuery) {
-    // Default to core Advance Engineering Mathematics-I or general core subjects if user asked general "which pdf to study from"
-    subjectQuery = '%Mathematics%';
+  const res = searchGroundedLibraryDocuments(getDb(), queryForSearch, undefined, checkDocumentLock);
+  if (!res.subject && res.documents.length === 0 && !res.missingDetailedMessage) {
+    return null;
   }
 
-  // Extract semester if mentioned (default to 3 for core mechanical if not specified or sem 3)
-  const semMatch = lower.match(/sem(?:ester)?\s*#?([1-8])/i);
-  const semesterNum = semMatch ? parseInt(semMatch[1], 10) : 3;
-
-  // Detect Unit number
-  const unitMatch = lower.match(/unit\s*#?([1-5])/i) || lower.match(/u([1-5])/i);
-  const unitNumber = unitMatch ? parseInt(unitMatch[1], 10) : 1;
-
-  // Fetch subject from DB (Technical Communication 3ME1-02/4ME1-02 strictly excluded)
-  const subject = get<{ id: number; code: string; name: string; semester: number }>(
-    'SELECT id, code, name, semester FROM subjects WHERE name LIKE ? AND semester = ? AND code NOT LIKE ?',
-    subjectQuery, semesterNum, '%3ME1-02%'
-  ) || get<{ id: number; code: string; name: string; semester: number }>(
-    'SELECT id, code, name, semester FROM subjects WHERE name LIKE ? AND code NOT LIKE ? LIMIT 1',
-    subjectQuery, '%3ME1-02%'
-  );
-
-  if (!subject) return null;
-
-  // Fetch unit
-  const unit = get<{ id: number; number: number; title: string }>(
-    'SELECT id, number, title FROM units WHERE subject_id = ? AND number = ?',
-    subject.id, unitNumber
-  );
-  const allUnits = all<{ id: number; number: number; title: string }>(
-    'SELECT id, number, title FROM units WHERE subject_id = ? ORDER BY number',
-    subject.id
-  );
-
-  // Fetch topics for this unit
-  const topics = unit
-    ? all<{ id: number; title: string }>('SELECT id, title FROM topics WHERE unit_id = ? ORDER BY id', unit.id)
+  const allUnits = res.subject
+    ? all<{ id: number; number: number; title: string }>(
+        'SELECT id, number, title FROM units WHERE subject_id = ? ORDER BY number',
+        res.subject.id,
+      )
     : [];
 
-  // Fetch matching documents in library
-  const subjectKeyword = subject.name.toLowerCase().includes('math') ? '%math%' :
-                         subject.name.toLowerCase().includes('thermo') ? '%thermo%' :
-                         subject.name.toLowerCase().includes('solid') ? '%som%' : '%mechanic%';
-
-  const docs = all<{ id: number; filename: string; rel_path: string | null; subject_code: string | null }>(`
-    SELECT id, filename, rel_path, subject_code 
-    FROM documents 
-    WHERE (subject_id = ? OR subject_code = ? OR filename LIKE ? OR rel_path LIKE ?)
-    ORDER BY 
-      CASE 
-        WHEN filename LIKE '%Gate Notes%' AND filename NOT LIKE '%Short%' THEN 1
-        WHEN filename LIKE '%MADE-EASY%' THEN 2
-        WHEN filename LIKE '%Short%' THEN 3
-        ELSE 4
-      END
-  `, subject.id, subject.code, subjectKeyword, subjectKeyword);
-
-  // Build high-yield Markdown response
-  let md = `### 📚 Recommended Study Material & Syllabus Guide\n\n`;
-  md += `**Subject:** \`${subject.code}\` — **${subject.name}** (Semester ${subject.semester})  \n`;
-  if (unit) {
-    md += `**Unit ${unit.number}:** **${unit.title}**\n\n`;
+  let md = `### 📚 Grounded Study Material & Syllabus Lookup\n\n`;
+  if (res.subject) {
+    const semStr = res.subject.semester > 0 ? ` (Semester ${res.subject.semester})` : '';
+    md += `**Subject:** \`${res.subject.code}\` — **${res.subject.name}**${semStr}  \n`;
+  }
+  if (res.unit) {
+    md += `**Unit ${res.unit.number}:** **${res.unit.title}**\n\n`;
   }
 
-  if (topics.length > 0) {
-    md += `#### 🎯 Official RTU Syllabus Topics (Unit ${unit ? unit.number : unitNumber})\n`;
-    topics.forEach((t, i) => {
+  if (res.topics.length > 0) {
+    md += `#### 🎯 Official Syllabus Topics (Unit ${res.unit ? res.unit.number : ''})\n`;
+    res.topics.forEach((t, i) => {
       md += `${i + 1}. **${t.title}**\n`;
     });
     md += `\n`;
   }
 
-  md += `#### 📖 Recommended PDFs in Your Library\n\n`;
-  if (docs.length > 0) {
-    const primary = docs.find(d => d.filename.toLowerCase().includes('gate notes') && !d.filename.toLowerCase().includes('short')) || docs[0];
-    const reference = docs.find(d => d.filename.toLowerCase().includes('made-easy') || (d.id !== primary?.id && !d.filename.toLowerCase().includes('short')));
-    const shortNotes = docs.filter(d => d.filename.toLowerCase().includes('short') || d.filename.toLowerCase().includes('maths.pdf'));
-
-    if (primary) {
-      md += `⭐ **Primary Handwritten Notes (Best for Unit Mastery & Numericals):**\n`;
-      md += `- **\`${primary.filename}\`** — 👉 [**📖 Open in PDF Reader (Page 16)**](mechstudy://open-doc?id=${primary.id}&page=16)\n`;
-      if (primary.rel_path) md += `  - *Location:* \`${primary.rel_path}\`\n`;
-      md += `  - *Recommended Pages:* **Pages 16 to 45** (covers Finite Differences, Interpolation, and Simpson's Integration rules).\n\n`;
-    }
-
-    if (reference && reference.id !== primary?.id) {
-      md += `📘 **Comprehensive Reference Material:**\n`;
-      md += `- **\`${reference.filename}\`** — 👉 [**📖 Open in PDF Reader (Page 1)**](mechstudy://open-doc?id=${reference.id}&page=1)\n`;
-      if (reference.rel_path) md += `  - *Location:* \`${reference.rel_path}\`\n`;
-      md += `  - *Recommended Pages:* **Pages 1 to 35** (in-depth proofs and extra numerical variants).\n\n`;
-    }
-
-    if (shortNotes.length > 0) {
-      md += `⚡ **Formula & Quick Revision Notes (Before Exams / Mid-Terms):**\n`;
-      for (const sn of shortNotes) {
-        md += `- **\`${sn.filename}\`** — 👉 [**📖 Open Formula Notes (Page 1)**](mechstudy://open-doc?id=${sn.id}&page=1)\n`;
-        if (sn.rel_path) md += `  - *Location:* \`${sn.rel_path}\`\n`;
+  md += `#### 📖 Verified PDFs in Your SQLite Library\n\n`;
+  if (res.missingDetailedMessage) {
+    md += `> **${res.missingDetailedMessage}**\n\n`;
+    if (res.alternativeDocuments.length > 0) {
+      md += `Closest actual files currently in your library (labeled accurately by type):\n`;
+      for (const alt of res.alternativeDocuments.slice(0, 6)) {
+        md += formatGroundedDocBullet(alt);
       }
       md += `\n`;
+    } else {
+      md += `*No alternative PDFs for this subject were found in your library. You can import PDFs via Import & Indexing.*\n\n`;
     }
+  } else if (res.documents.length > 0) {
+    for (const doc of res.documents.slice(0, 8)) {
+      md += formatGroundedDocBullet(doc);
+    }
+    md += `\n`;
   } else {
-    md += `*No direct PDFs currently mapped to ${subject.name}. You can import or link notes via the Import & Indexing tab.*\n\n`;
-  }
-
-  md += `#### 💡 High-Scoring Exam Strategy (RTU 9+ CGPA & GATE)\n`;
-  if (subject.name.toLowerCase().includes('math')) {
-    md += `- **Numerical Methods Focus:** Practice Newton's forward/backward and Gauss/Stirling interpolation difference tables by hand. Always verify step sizes $h$.\n`;
-    md += `- **Numerical Integration:** Simpson's 1/3rd Rule (requires even number of subintervals) and Simpson's 3/8th Rule (subintervals must be a multiple of 3) are guaranteed 8–10 mark questions in RTU exams!\n`;
-    md += `- **Quick Formula Check:** Use the **Formula Vault** in the left sidebar under *RTU Mode ➔ Semester 3 ➔ Advance Engineering Mathematics-I* to review operator relationships ($\Delta = E - 1$, $\nabla = 1 - E^{-1}$) and Simpson weights.\n`;
-  } else if (subject.name.toLowerCase().includes('thermo')) {
-    md += `- **Thermodynamics Focus:** Be thorough with First & Second Law formulations, Carnot cycles, Clausius inequality, and entropy generation.\n`;
-    md += `- **Exam Traps:** Pay strict attention to units (kJ vs J, bar vs kPa) and closed vs open system energy balance equations.\n`;
-  } else {
-    md += `- **Focus:** Emphasize core governing equations, assumptions, and clear schematic diagrams.\n`;
+    const subjLabel = res.subject?.name || 'this query';
+    md += `*No matching PDFs found in your SQLite library for ${subjLabel}. You can import or link notes via Import & Indexing.*\n\n`;
   }
 
   return {
-    subject,
-    unit,
+    subject: res.subject,
+    unit: res.unit,
     allUnits,
-    topics,
-    docs,
+    topics: res.topics,
+    docs: res.documents,
+    alternativeDocs: res.alternativeDocuments,
+    missingDetailedMessage: res.missingDetailedMessage,
     formattedMarkdown: md,
   };
 }
@@ -554,7 +526,7 @@ export async function processUserMessage(
   // Inject verified curriculum & PDF library context when student asks about subjects/units/notes
   const curriculumCtx = getCurriculumRecommendation(req.content, req.conversationId);
   if (curriculumCtx) {
-    systemPrompt += `\n\n[OFFICIAL RTU/GATE SYLLABUS & LOCAL PDF LIBRARY CONTEXT]\n${curriculumCtx.formattedMarkdown}\nGround your recommendation in these exact local library PDFs, official syllabus units, and topics.`;
+    systemPrompt += `\n\n[OFFICIAL RTU/GATE SYLLABUS & LOCAL PDF LIBRARY CONTEXT]\n${curriculumCtx.formattedMarkdown}\nCRITICAL GROUNDING RULE: ONLY cite the exact document IDs, filenames, and verified FTS5 page numbers listed above (or returned by search_library_documents). NEVER invent filenames, NEVER invent page ranges, and NEVER present Short Notes as Detailed Notes.`;
   }
 
   if (attachedDocs.length > 0) {
@@ -583,17 +555,13 @@ You MUST ground your response in the provided document content and citations abo
 9. When the student asks to recalculate study hours or stats, call \`recalculate_study_statistics\`.
 10. After executing a tool, provide a clear, structured summary with session breakdown, durations, and next actions.
 
-[PAGE-RANGE STUDY QUERIES & DIRECT CLICKABLE LINKS]
-When the student asks "which pdf to study for this and from which page to which", "what pages", or asks to pinpoint pages:
-1. KEEP YOUR ANSWER CRISP AND CONCISE (Under 100-150 words). Do NOT output rambling explanations or list dozens of page numbers.
-2. Direct Answer Format:
-   - **Recommended PDF:** {filename}
-   - **Exact Pages to Study:** **Pages {start} to {end}**
-   - **Direct Link:** ALWAYS provide the clickable link: [📖 Open {filename} at Page {start}](mechstudy://open-doc?id={documentId}&page={start})
-   - **Quick 3-step breakdown:**
-     - Pages {start}–{start+8}: Core Concepts & Operators
-     - Pages {start+9}–{start+18}: Formulas & Derivations
-     - Pages {start+19}–{end}: Solved GATE & RTU Questions`;
+[LIBRARY GROUNDING & ANTI-HALLUCINATION RULES — MANDATORY]
+When recommending PDFs, notes, books, or page numbers:
+1. ALWAYS call \`search_library_documents\` (or rely strictly on \`[OFFICIAL RTU/GATE SYLLABUS & LOCAL PDF LIBRARY CONTEXT]\`) to verify exact documents in SQLite.
+2. NEVER invent, guess, or paraphrase a filename (e.g., do NOT fabricate names like "Strength of Materials - Detailed Notes.pdf"). ONLY cite exact \`id\` and \`filename\` values returned by SQLite.
+3. Respect \`note_type\` strictly: if the student asks for "detailed notes" or says "not short notes", NEVER recommend or label a \`short\` notes PDF as "Detailed Notes". If no \`detailed\` PDF exists in the library for that subject, explicitly say: "No detailed PDF for [Subject] was found in your library" and list the closest actual files returned by SQLite with their accurate label.
+4. Respect subject boundaries strictly: MOS / SOM / Mechanics of Solids / Strength of Materials is distinct from Engineering Mechanics (3ME3-04). Exclude any subject or note type the user negated.
+5. ONLY cite page numbers verified inside \`verified_pages\` (and strictly within \`1..page_count\`). If \`verified_pages\` is empty / text is unindexed, link cleanly to Page 1 ([📖 Open {filename} at Page 1](mechstudy://open-doc?id={documentId}&page=1)) and state that exact page numbers require text indexing — NEVER invent page ranges or unrelated subject topics.`;
 
   // Add specific mode guidance
   if (req.mode === 'tutor') {

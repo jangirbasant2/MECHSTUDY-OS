@@ -1,12 +1,17 @@
 import React from 'react';
 import {
-  BellOff, Bell, CheckCircle2, Circle, FolderPlus, Maximize2, Minimize2,
-  Pause, Play, PlayCircle, RotateCcw, RotateCw, Search, Trash2, Volume2, VolumeX, ArrowLeft,
+  BellOff, Bell, CheckCircle2, Circle, Clock, FolderPlus, Maximize2, Minimize2,
+  Pause, Play, PlayCircle, RotateCcw, RotateCw, Search, Sparkles, Trash2, Volume2, VolumeX, ArrowLeft,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import { EmptyState, Loading, Modal, Spinner } from '../components/ui';
-import type { LectureRow, TreeSubject } from '../../../shared/types';
+import type {
+  LectureRow,
+  LectureVideoAnalysisProgress,
+  LectureVideoAnalysisResult,
+  TreeSubject,
+} from '../../../shared/types';
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -806,14 +811,27 @@ function AddLectureModal({
   const [title, setTitle] = React.useState('');
   const [pickedFiles, setPickedFiles] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
+  const [analyzing, setAnalyzing] = React.useState(false);
+  const [analysisProgress, setAnalysisProgress] = React.useState<LectureVideoAnalysisProgress | null>(null);
+  const [analysisResult, setAnalysisResult] = React.useState<LectureVideoAnalysisResult | null>(null);
+  const [analysisElapsedSec, setAnalysisElapsedSec] = React.useState(0);
+  const [analysisNotice, setAnalysisNotice] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!open) return;
     setMode(defaultMode);
+    setSemester('');
+    setSubjectId('');
+    setUnitId('');
     setChapterName('');
     setTitle('');
     setPickedFiles([]);
+    setAnalyzing(false);
+    setAnalysisProgress(null);
+    setAnalysisResult(null);
+    setAnalysisElapsedSec(0);
+    setAnalysisNotice(null);
     setErrorMsg(null);
   }, [open, defaultMode]);
 
@@ -825,12 +843,28 @@ function AddLectureModal({
           s => s.code !== '3ME1-02' && s.code !== '4ME1-02' && !/technical\s+communication/i.test(s.name),
         );
         setTree(clean);
-        setSemester('');
-        setSubjectId('');
-        setUnitId('');
       })
       .catch(() => setTree([]));
   }, [open, mode]);
+
+  // Subscribe to Gemini video upload/analysis progress events
+  React.useEffect(() => {
+    if (!open || !api.lectures?.onAnalyzeProgress) return;
+    const unsub = api.lectures.onAnalyzeProgress((p) => {
+      setAnalysisProgress(p);
+    });
+    return unsub;
+  }, [open]);
+
+  // Live 1s elapsed timer while Gemini analysis runs
+  React.useEffect(() => {
+    if (!analyzing) return;
+    setAnalysisElapsedSec(0);
+    const id = window.setInterval(() => {
+      setAnalysisElapsedSec(s => s + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [analyzing]);
 
   const semesters = React.useMemo(() => {
     const s = new Set<number>();
@@ -848,6 +882,38 @@ function AddLectureModal({
     [subjects, subjectId],
   );
 
+  const runVideoAnalysis = React.useCallback(async (filePath: string) => {
+    setAnalyzing(true);
+    setAnalysisNotice(null);
+    setAnalysisResult(null);
+    setAnalysisProgress({
+      filePath,
+      stage: 'validating',
+      percent: 5,
+      message: 'Starting Gemini video analysis...',
+      elapsedMs: 0,
+    });
+    try {
+      const res = await api.lectures.analyzeVideo(filePath);
+      setAnalysisResult(res);
+      if (res.matched) {
+        setMode(res.mode);
+        setSemester(res.mode === 'RTU' && res.semester ? res.semester : '');
+        setSubjectId(res.subject_id ?? '');
+        setUnitId(res.unit_id ?? '');
+        if (res.chapter_name) setChapterName(res.chapter_name);
+        if (res.suggested_title) setTitle(res.suggested_title);
+      } else {
+        setAnalysisNotice(res.reason || 'Gemini could not auto-match a subject — please select Subject & Unit manually.');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'AI video classification skipped.';
+      setAnalysisNotice(`${msg} You can still select Subject & Unit manually.`);
+    } finally {
+      setAnalyzing(false);
+    }
+  }, []);
+
   const handlePickFiles = async () => {
     setErrorMsg(null);
     try {
@@ -857,6 +923,10 @@ function AddLectureModal({
         if (files.length === 1 && !title.trim()) {
           const base = files[0].split(/[\\/]/).pop() || '';
           setTitle(base.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
+        }
+        // Automatically analyze single uploaded video with Gemini AI
+        if (files.length === 1) {
+          void runVideoAnalysis(files[0]);
         }
       }
     } catch (err: any) {
@@ -934,19 +1004,73 @@ function AddLectureModal({
 
         <div>
           <label className="mb-1 block text-[11px] font-medium text-[var(--color-muted)]">Video File(s)</label>
-          <div className="flex items-center gap-2">
-            <button type="button" className="btn btn-sm gap-1.5" onClick={() => void handlePickFiles()}>
-              <FolderPlus size={13} /> Choose Video File(s)…
-            </button>
-            <span className="truncate text-[11px]" style={{ color: 'var(--color-muted)' }}>
-              {pickedFiles.length === 0
-                ? 'Supports .mp4, .webm, .mkv, .mov'
-                : pickedFiles.length === 1
-                  ? pickedFiles[0].split(/[\\/]/).pop()
-                  : `${pickedFiles.length} video files selected`}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <button type="button" className="btn btn-sm gap-1.5" onClick={() => void handlePickFiles()} disabled={analyzing}>
+                <FolderPlus size={13} /> Choose Video File(s)…
+              </button>
+              <span className="truncate text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                {pickedFiles.length === 0
+                  ? 'Supports .mp4, .webm, .mkv, .mov'
+                  : pickedFiles.length === 1
+                    ? pickedFiles[0].split(/[\\/]/).pop()
+                    : `${pickedFiles.length} video files selected`}
+              </span>
+            </div>
+            {pickedFiles.length === 1 && (
+              <button
+                type="button"
+                className="btn btn-xs gap-1 shrink-0"
+                onClick={() => void runVideoAnalysis(pickedFiles[0])}
+                disabled={analyzing}
+                title="Run Gemini AI video classification again"
+              >
+                {analyzing ? <Spinner size={11} /> : <Sparkles size={11} className="text-purple-400" />}
+                <span>{analyzing ? 'Analyzing…' : 'AI Auto-Classify'}</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {(analyzing || analysisProgress) && pickedFiles.length === 1 && (
+          <div
+            className="rounded-lg border p-2.5 space-y-1.5"
+            style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+            data-testid="gemini-video-progress"
+          >
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="flex items-center gap-1.5 font-medium text-[var(--color-text)]">
+                {analyzing ? <Spinner size={11} /> : <Sparkles size={11} className="text-emerald-400" />}
+                <span>{analysisProgress?.message || 'Processing lecture video...'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--color-muted)]">
+                <Clock size={10} />
+                {formatDuration(analyzing ? analysisElapsedSec : Math.round((analysisProgress?.elapsedMs || 0) / 1000))}
+                <span>· {analysisProgress?.percent ?? 0}%</span>
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${analysisProgress?.percent ?? 0}%`,
+                  background: analysisProgress?.stage === 'error' ? '#ef4444' : analysisProgress?.stage === 'done' ? '#10b981' : 'var(--color-accent)',
+                }}
+              />
+            </div>
+            {analysisResult?.matched && !analyzing && (
+              <div className="text-[10.5px] text-emerald-300">
+                Matched ({Math.round(analysisResult.confidence * 100)}% confidence): {analysisResult.reason}
+              </div>
+            )}
+          </div>
+        )}
+
+        {analysisNotice && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+            {analysisNotice}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -954,7 +1078,12 @@ function AddLectureModal({
             <select
               className="input w-full"
               value={mode}
-              onChange={e => setMode(e.target.value as 'RTU' | 'GATE')}
+              onChange={e => {
+                setMode(e.target.value as 'RTU' | 'GATE');
+                setSemester('');
+                setSubjectId('');
+                setUnitId('');
+              }}
             >
               <option value="RTU">RTU B.Tech</option>
               <option value="GATE">GATE Mechanical</option>

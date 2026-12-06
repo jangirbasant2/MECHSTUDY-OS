@@ -1134,6 +1134,26 @@ export interface LectureDndStatus {
   osFocusApplied: boolean;
 }
 
+export interface LectureVideoAnalysisProgress {
+  filePath: string;
+  stage: 'validating' | 'uploading' | 'processing' | 'analyzing' | 'cleanup' | 'done' | 'error';
+  percent: number;
+  message: string;
+  elapsedMs: number;
+}
+
+export interface LectureVideoAnalysisResult {
+  matched: boolean;
+  mode: 'RTU' | 'GATE';
+  semester: number | null;
+  subject_id: number | null;
+  unit_id: number | null;
+  chapter_name: string;
+  suggested_title: string;
+  confidence: number;
+  reason: string;
+}
+
 export interface ExamHalvingPlanRequest {
   examName: string;
   examDate: string; // "YYYY-MM-DD"

@@ -19,6 +19,7 @@ import type {
   DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent,
   CloudEmailSyncSettings, CloudEmailSyncResult, CloudEmailPingResult,
   LectureRow, CreateLectureInput, LectureDndStatus,
+  LectureVideoAnalysisProgress, LectureVideoAnalysisResult,
   ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
 } from './types';
@@ -329,6 +330,8 @@ export interface MechStudyApi {
     updateProgress(id: number, patch: { lastPositionSec?: number; durationSec?: number; isWatched?: boolean }): Promise<LectureRow | undefined>;
     updateMeta(id: number, patch: { title?: string; chapterName?: string; subjectId?: number | null; unitId?: number | null; semester?: number | null }): Promise<LectureRow | undefined>;
     delete(id: number): Promise<boolean>;
+    analyzeVideo(filePath: string): Promise<LectureVideoAnalysisResult>;
+    onAnalyzeProgress(cb: (progress: LectureVideoAnalysisProgress) => void): Unsubscribe;
     setDnd(active: boolean): Promise<LectureDndStatus>;
     getDnd(): Promise<LectureDndStatus>;
   };
