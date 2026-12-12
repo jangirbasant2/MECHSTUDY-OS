@@ -43,6 +43,25 @@ It pairs an interactive PDF reader with real visual sticky notes, an offline SQL
 | **Exam Simulator** | Authentic GATE & IIT exam interface with question palette, answer submission, timer, and detailed scoring analytics. |
 | **Analytics & History** | Weekly study hours, subject breakdown, mistake category charts, and session management. |
 
+### Feature Screenshots
+
+| Feature | Preview |
+| :--- | :---: |
+| **Home Dashboard** — Quick start onboarding, daily study status, focus timer, and due revisions | ![Home Dashboard](../docs/screenshots/01-home-dashboard.png) |
+| **Study Library** — Zero-modification local PDF manager with subject assignment and FTS5 indexing | ![Study Library](../docs/screenshots/02-study-library.png) |
+| **Interactive PDF Reader** — PDF.js v5 viewer with zoom presets, theme modes, highlights, sticky notes, and bookmarks | ![Interactive PDF Reader](../docs/screenshots/03-pdf-reader.png) |
+| **RTU Syllabus Explorer** — Verified 8-semester RTU B.Tech Mechanical syllabus with topic progress tracking | ![RTU Syllabus Explorer](../docs/screenshots/04-rtu-syllabus.png) |
+| **Engineering Formula Vault** — KaTeX-rendered derivation & formula cheat sheets with PDF/booklet export | ![Formula Sheet](../docs/screenshots/05-formula-sheet.png) |
+| **GATE Syllabus Explorer** — Verified GATE Mechanical syllabus sections, units, and progress tracking | ![GATE Syllabus Explorer](../docs/screenshots/06-gate-syllabus.png) |
+| **Question Bank & Practice** — Filterable GATE & RTU PYQ bank with MCQ, MSQ, and Numerical practice | ![Question Bank](../docs/screenshots/07-question-bank.png) |
+| **RTU University Exam Mode** — End-Sem (100 Marks) & Mid-Term (MT-1/MT-2) paper generator by semester, subject, and units | ![RTU Exam Mode](../docs/screenshots/08-mock-tests-rtu.png) |
+| **GATE CBT Simulator** — TCS iON-style full-length strict mock and flexible practice modes with virtual calculator | ![GATE CBT Simulator](../docs/screenshots/09-mock-tests-gate.png) |
+| **Active Recall & Flashcards** — Subject flashcard decks (Concept Sheet & Question Sheet) with spaced repetition | ![Flashcards](../docs/screenshots/10-flashcards.png) |
+| **Study Planner & Timer** — Daily task planner paired with persistent Focus block stopwatch | ![Study Planner](../docs/screenshots/11-study-planner.png) |
+| **Study Analytics** — Tracked session history, time breakdown, subject distribution, and syllabus completion | ![Study Analytics](../docs/screenshots/12-analytics.png) |
+| **Profile & Trophy Cabinet** — Dual RTU/GATE XP tracks, levels, study streak, and achievement badges | ![Profile & Trophies](../docs/screenshots/13-profile-trophies.png) |
+| **Settings & Preferences** — Local appearance, sidebar layout, study folder, and export controls | ![Settings](../docs/screenshots/14-settings.png) |
+
 ---
 
 ## 🚀 Installation
