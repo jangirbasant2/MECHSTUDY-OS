@@ -1,9 +1,9 @@
 import React from 'react';
 import {
   Settings as SettingsIcon, Palette, FolderOpen, ScanText, Database, ShieldCheck,
-  Info, RefreshCw, FolderSearch, Play, Pause, Square, Check, X, AlertTriangle,
+  Info, RefreshCw, FolderSearch, Play, Pause, Square, Check, AlertTriangle,
   Download, Trash2, RotateCcw, ExternalLink, HardDrive, FileText, Link2, Save,
-  ChevronRight, Cpu, Clock, CircleAlert, CircleCheck, Wand2, Archive, Upload,
+  Cpu, Clock, CircleCheck, Wand2, Archive, Upload, Film,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -11,14 +11,15 @@ import {
   Badge, ConfirmDialog, EmptyState, ErrorState, Loading, ProgressBar,
   SectionHeader, Segmented, Spinner, Stat, Tabs,
 } from '../components/ui';
-import { bytes, dateLabel, pct, seconds, truncate } from '../lib/format';
+import { bytes, dateLabel, truncate } from '../lib/format';
 import { ReaderSettingsTab } from './settings/ReaderSettingsTab';
 import type {
   AppInfo, BackupRow, DbStats, IndexProgress, IntegrityReport, Issue,
   OcrJob, OcrProgress, OcrStatus, BackupRow as Backup,
+  VideoFactoryFormat, VideoFactorySettings,
 } from '../../../shared/types';
 
-type Tab = 'general' | 'reader' | 'ocr' | 'data' | 'integrity' | 'about';
+type Tab = 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about';
 
 interface QueueRow {
   id: number; filename: string; page_count: number | null;
@@ -32,10 +33,19 @@ export function SettingsPage() {
   const toast = useApp(s => s.toast);
   const theme = useApp(s => s.theme);
   const setTheme = useApp(s => s.setTheme);
+  const pendingSettingsTab = useApp(s => s.pendingSettingsTab);
+  const clearPendingSettingsTab = useApp(s => s.clearPendingSettingsTab);
 
   const [tab, setTab] = React.useState<Tab>('general');
   const [info, setInfo] = React.useState<AppInfo | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (pendingSettingsTab) {
+      setTab(pendingSettingsTab as Tab);
+      clearPendingSettingsTab();
+    }
+  }, [pendingSettingsTab, clearPendingSettingsTab]);
 
   const loadInfo = React.useCallback(async () => {
     try {
@@ -62,6 +72,7 @@ export function SettingsPage() {
             { id: 'general' as Tab, label: 'General' },
             { id: 'reader' as Tab, label: 'Reader & AI' },
             { id: 'ocr' as Tab, label: 'OCR & search index' },
+            { id: 'videoFactory' as Tab, label: 'Video Factory' },
             { id: 'data' as Tab, label: 'Data & backup' },
             { id: 'integrity' as Tab, label: 'Integrity' },
             { id: 'about' as Tab, label: 'About' },
@@ -84,6 +95,7 @@ export function SettingsPage() {
           )}
           {tab === 'reader' && <ReaderSettingsTab toast={toast} />}
           {tab === 'ocr' && <OcrTab info={info} toast={toast} />}
+          {tab === 'videoFactory' && <VideoFactoryTab toast={toast} />}
           {tab === 'data' && <DataTab info={info} toast={toast} />}
           {tab === 'integrity' && <IntegrityTab info={info} toast={toast} />}
           {tab === 'about' && <AboutTab info={info} toast={toast} />}
@@ -707,7 +719,7 @@ function DataTab({
       const filePath = await api.backupArchive.pickOpen();
       if (!filePath) return;
 
-      const res = await api.backupArchive.import(filePath);
+      await api.backupArchive.import(filePath);
       toast('Workspace archive restored! Relaunching application…', 'success');
       setTimeout(() => {
         api.app.relaunch();
@@ -1216,5 +1228,180 @@ function AboutTab({
         </div>
       </Card>
     </>
+  );
+}
+
+/* ================================================================== */
+
+function VideoFactoryTab({
+  toast,
+}: {
+  toast: (m: string, k?: 'info' | 'success' | 'error') => void;
+}) {
+  const [settings, setSettings] = React.useState<VideoFactorySettings>({
+    format: 'explainer',
+    cooldownHours: 5,
+    historyLimit: 5,
+    autoSweep: true,
+  });
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    void api.videoFactory.getSettings()
+      .then((res) => setSettings(res))
+      .catch((e: Error) => toast(e.message, 'error'))
+      .finally(() => setLoading(false));
+  }, [toast]);
+
+  const update = async (patch: Partial<VideoFactorySettings>, message = 'Video Factory settings saved') => {
+    const optimistic = { ...settings, ...patch };
+    setSettings(optimistic);
+    setSaving(true);
+    try {
+      const saved = await api.videoFactory.updateSettings(patch);
+      setSettings(saved);
+      toast(message, 'success');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) return <Loading label="Loading Video Factory settings…" />;
+
+  const formatCards: Array<{
+    id: VideoFactoryFormat;
+    title: string;
+    badge: string;
+    desc: string;
+  }> = [
+    {
+      id: 'explainer',
+      title: 'Explainer',
+      badge: 'Recommended · Low Quota',
+      desc: 'Structured, comprehensive overview supporting Custom Visual Style prompts, worked examples, and closing PYQs.',
+    },
+    {
+      id: 'short',
+      title: 'Short',
+      badge: 'Fast · Bite-Sized',
+      desc: 'Compact quick-revision summary ideal for concise sub-topics and rapid exam recap.',
+    },
+    {
+      id: 'cinematic',
+      title: 'Cinematic',
+      badge: 'High Quota Cost',
+      desc: 'Rich narrative animation style — uses significantly more daily NotebookLM Video Overview quota.',
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <Card
+        title="NotebookLM Video Format"
+        description="Applied automatically whenever Video Factory launches NotebookLM Studio Customise Video Overview."
+        icon={<Film size={14} />}
+        action={saving ? <Spinner size={12} /> : <Badge color="var(--color-accent)">{settings.format.toUpperCase()}</Badge>}
+      >
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          {formatCards.map((opt) => {
+            const active = settings.format === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`vf-format-${opt.id}`}
+                onClick={() => void update({ format: opt.id }, `Video format set to ${opt.title}`)}
+                className="rounded-xl border p-3 text-left transition-all"
+                style={{
+                  borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
+                  background: active ? 'color-mix(in srgb, var(--color-accent) 12%, var(--color-panel))' : 'var(--color-panel2)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold" style={{ color: 'var(--color-text)' }}>
+                    {opt.title}
+                  </span>
+                  {active && <Check size={13} style={{ color: 'var(--color-accent)' }} />}
+                </div>
+                <div className="mt-1 text-[10px] font-semibold" style={{ color: 'var(--color-accent)' }}>
+                  {opt.badge}
+                </div>
+                <p className="mt-1.5 text-[11px] leading-snug" style={{ color: 'var(--color-muted)' }}>
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Card
+        title="Queue History & Cooldown"
+        description="Control quota cooldown fallback and automatic pruning of older completed queue jobs (imported videos in Lectures are never deleted)."
+        icon={<Clock size={14} />}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold" style={{ color: 'var(--color-text)' }}>
+              Completed History Auto-Prune Limit
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={50}
+                className="input w-24 text-xs"
+                data-testid="vf-history-limit"
+                value={settings.historyLimit}
+                onChange={(e) => {
+                  const val = Math.max(1, Math.min(50, Math.round(Number(e.target.value) || 5)));
+                  void update({ historyLimit: val }, `Keeping last ${val} completed jobs in History`);
+                }}
+              />
+              <span className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                completed jobs kept (default: 5)
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold" style={{ color: 'var(--color-text)' }}>
+              Default Quota Cooldown Fallback (Hours)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0.5}
+                max={24}
+                step={0.5}
+                className="input w-24 text-xs"
+                value={settings.cooldownHours}
+                onChange={(e) => {
+                  const val = Math.max(0.5, Math.min(24, Number(e.target.value) || 5));
+                  void update({ cooldownHours: val });
+                }}
+              />
+              <span className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                used only when reset time isn&apos;t printed
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <label className="mt-4 flex items-center gap-2.5 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={settings.autoSweep}
+            onChange={(e) => void update({ autoSweep: e.target.checked })}
+          />
+          <span style={{ color: 'var(--color-text)' }}>
+            Auto-sweep finished Studio cards into <span className="font-mono">Downloads\video</span> before starting or resuming a queue
+          </span>
+        </label>
+      </Card>
+    </div>
   );
 }

@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { all, get, getSetting, setSetting } from '../db';
+import { all, getSetting, setSetting } from '../db';
 import { secureEncrypt, secureDecrypt } from './ai/settings';
 import { normalizeSmtpPassword, formatSmtpError } from './emailHelpers';
 import type { EmailSettings, TodayPlanEmailContent } from '../../shared/types';
@@ -48,8 +48,6 @@ export function previewTodayPlanEmail(): TodayPlanEmailContent {
  */
 export function buildTodayPlanEmailContent(): TodayPlanEmailContent {
   const settings = getEmailSettings();
-  const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
 
   // Retrieve today's planned tasks (strictly excluding Technical Communication)
   const todayTasks = all<any>(`
@@ -69,7 +67,7 @@ export function buildTodayPlanEmailContent(): TodayPlanEmailContent {
   const examDate = getSetting('exam.targetDate', '2026-12-10');
   const examTime = getSetting('exam.targetTime', '10:00 AM');
 
-  const diffMs = new Date(examDate).getTime() - now.getTime();
+  const diffMs = new Date(examDate).getTime() - Date.now();
   const daysRemaining = Math.max(1, Math.round(diffMs / 86400000));
 
   // Determine current phase

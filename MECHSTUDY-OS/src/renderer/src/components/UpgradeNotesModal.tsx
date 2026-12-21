@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Lock, Key, CheckCircle, Sparkles, BookOpen, ShieldCheck } from 'lucide-react';
+import { X, Lock, Key, CheckCircle, ShieldCheck } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../lib/api';
 

@@ -1,4 +1,3 @@
-import React from 'react';
 import { X, Loader2, CheckCircle2, AlertCircle, FileText, Cpu } from 'lucide-react';
 import type { DocumentProcessingProgress } from '../../../../shared/types';
 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Mic, MicOff, Square, Check, X, Loader2 } from 'lucide-react';
+import { Mic, Check, X, Loader2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 

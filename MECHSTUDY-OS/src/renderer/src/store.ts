@@ -53,6 +53,8 @@ interface AppState {
   examModeChosenThisLaunch: boolean;
   pendingTopicId: number | null;
   pendingPracticeSubject: string | null;
+  pendingAiPrompt: string | null;
+  pendingSettingsTab: 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about' | null;
   quickNote: { open: boolean; documentId?: number; page?: number } | null;
   timer: TimerState;
   toasts: Toast[];
@@ -84,6 +86,10 @@ interface AppState {
   clearPendingTopic(): void;
   openPracticeForSubject(subjectName: string): void;
   clearPendingPracticeSubject(): void;
+  openAiWithPrompt(prompt: string): void;
+  clearPendingAiPrompt(): void;
+  openSettingsTab(tab: 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about'): void;
+  clearPendingSettingsTab(): void;
 
   toggleSidebar(): void;
   setSidebarVisible(v: boolean): void;
@@ -184,6 +190,8 @@ export const useApp = create<AppState>((set, get) => ({
   examModeChosenThisLaunch: false,
   pendingTopicId: null,
   pendingPracticeSubject: null,
+  pendingAiPrompt: null,
+  pendingSettingsTab: null,
   quickNote: null,
   timer: read<TimerState>(LS.timer, defaultTimer),
   toasts: [],
@@ -226,6 +234,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   setExamActive(active: boolean) {
     set({ examActive: active });
+  },
+
+  openSettingsTab(tab) {
+    write(LS.page, 'settings');
+    set({ page: 'settings', pendingSettingsTab: tab });
+  },
+
+  clearPendingSettingsTab() {
+    set({ pendingSettingsTab: null });
   },
 
   setLecturePlaying(playing: boolean) {
@@ -337,6 +354,15 @@ export const useApp = create<AppState>((set, get) => ({
 
   clearPendingPracticeSubject() {
     set({ pendingPracticeSubject: null });
+  },
+
+  openAiWithPrompt(prompt) {
+    write(LS.page, 'ai');
+    set({ pendingAiPrompt: prompt, page: 'ai', paletteOpen: false, readerFocus: false });
+  },
+
+  clearPendingAiPrompt() {
+    set({ pendingAiPrompt: null });
   },
 
   toggleSidebar() {

@@ -1,6 +1,6 @@
 {
   "name": "mechstudy-os",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "productName": "MECHSTUDY OS",
   "private": true,
   "description": "MECHSTUDY OS - RTU + GATE Mechanical Engineering study workspace",
@@ -21,13 +21,14 @@
     "tools:validate-index": "python tools/validate_index.py",
     "package": "node tools/package.mjs",
     "package:win": "node tools/package.mjs",
-    "package:linux": "electron-vite build && electron-builder --linux --x64"
+    "package:linux": "npm run build && npx electron-builder --linux --x64"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
     "nodemailer": "^10.6.1",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^5.4.149"
+    "pdfjs-dist": "^5.4.149",
+    "playwright-core": "^1.66.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.14",
@@ -66,6 +67,9 @@
     "files": [
       "out/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "**/node_modules/playwright-core/**"
     ],
     "extraResources": [
       {

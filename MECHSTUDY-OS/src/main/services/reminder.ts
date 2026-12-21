@@ -1,5 +1,5 @@
 import { Notification, BrowserWindow } from 'electron';
-import { all, get, getSetting, setSetting } from '../db';
+import { get, getSetting, setSetting } from '../db';
 import { checkAndDispatchDailyEmail } from './emailService';
 import { isLectureDndActive } from './dnd';
 import {

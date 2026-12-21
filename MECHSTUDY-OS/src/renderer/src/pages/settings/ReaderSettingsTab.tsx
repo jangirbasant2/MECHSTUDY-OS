@@ -1,7 +1,7 @@
 import React from 'react';
 import {
-  BookOpen, Sparkles, Bell, Camera, Trash2, Check, AlertTriangle, RefreshCw,
-  Eye, Clock, Sliders, ExternalLink, Mail, Send, Key, Lock,
+  BookOpen, Bell, Camera, Trash2, AlertTriangle,
+  Eye, Mail, Send, Key,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Badge, Spinner } from '../../components/ui';
@@ -41,7 +41,6 @@ export function ReaderSettingsTab({
     dirPath: '',
   });
   const [loading, setLoading] = React.useState(true);
-  const [saving, setSaving] = React.useState(false);
   const [testingReminder, setTestingReminder] = React.useState(false);
   const [testingEmail, setTestingEmail] = React.useState(false);
   const [sendingTodayPlan, setSendingTodayPlan] = React.useState(false);
@@ -513,7 +512,7 @@ export function ReaderSettingsTab({
           <div>
             <div className="text-[13px] font-semibold">Vision & Diagram Inspection</div>
             <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
-              Local vision-capable models (e.g. LLaVA, Llama-3.2-Vision) can visually analyze diagrams, thermodynamic cycles, and formulas captured with the screenshot tool.
+              Multimodal Gemini Flash models analyze cropped diagrams, thermodynamic cycles, and equations captured with the PDF Reader screenshot tool.
             </div>
           </div>
         </div>
@@ -521,20 +520,18 @@ export function ReaderSettingsTab({
         <div className="space-y-2 text-xs">
           {visionModels.length > 0 ? (
             <div className="flex items-center gap-2">
-              <Badge color="var(--color-accent2)">Vision Model Available</Badge>
+              <Badge color="var(--color-accent2)">Multimodal Gemini Ready</Badge>
               <span className="text-[11.5px]" style={{ color: 'var(--color-muted)' }}>
-                Found: {visionModels.map(m => typeof m === 'string' ? m : (m?.name || m?.model || '')).join(', ')}
+                Supported: {visionModels.map(m => typeof m === 'string' ? m : (m?.name || m?.model || '')).join(', ')}
               </span>
             </div>
           ) : (
             <div className="rounded-md border p-2.5 text-[11px] leading-snug" style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}>
               <div className="flex items-center gap-1.5 font-semibold text-amber-500">
-                <AlertTriangle size={13} /> Text-only local model active
+                <AlertTriangle size={13} /> Offline OCR Fallback Active
               </div>
               <p className="mt-1" style={{ color: 'var(--color-muted)' }}>
-                To analyze cropped diagrams or visual charts directly with AI, install a vision model such as{' '}
-                <code className="text-xs">ollama pull llama3.2-vision</code> or <code className="text-xs">ollama pull llava</code>.
-                When using text-only models, the PDF Reader automatically offers OCR text extraction for screenshots.
+                Add your Google AI Studio API key in the top bar to enable direct Gemini Vision diagram inspection, or use local Tesseract OCR for cropped PDF screenshots.
               </p>
             </div>
           )}

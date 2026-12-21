@@ -1,28 +1,56 @@
 # MECHSTUDY OS — Implementation Status
 
-Last updated: 2026-11-17 (session 7: Complete Project Audit, Bug Repairs, Timed Exam Mode Wiring, React Render Bug Elimination, and Windows Production Packaging)
-App version: 1.0.0
-Database schema: v10
-Status: **production build with Timed Exam Mode wired to navigation & question bank, zero-glitch AI PDF reader & contextual tutor, direct home-to-reader task launching, 68/68 unit tests, 46/46 integration tests, 50/50 index checks passing; Windows NSIS installer packaged at release/MECHSTUDY OS Setup 1.0.0.exe**
+Last updated: 2026-12-21 (v2.0.0 Desktop Release: Auto-Lecture Video Factory via Gemini + NotebookLM Chrome CDP, Settings → Video Factory, Active Queue vs. History Auto-Prune, 3-Level Lectures UI, Exam Fixes, and Cleanup)
+App version: 2.0.0
+Database schema: v23
+Status: **production desktop build (Windows NSIS/Portable + Linux AppImage/deb) with direct Google AI Studio `@google/genai` (`v1beta`), strict RTU ↔ GATE isolation, Technical Communication (`3ME1-02`/`4ME1-02`) exclusion, hardened RTU MT-1/MT-2/End-Sem & GATE CBT exams, Auto-Lecture Video Factory (`nlm-chrome-profile` CDP + `Downloads\video` watcher), 3-Level Lectures UI, strict TypeScript (`--noUnusedLocals`), 124/124 unit tests, 51/51 integration tests, and secret scanner passing**
 
 This file records what has actually been built and tested, what has not, and
 what a future session must do next. It is deliberately conservative: a feature
-is only listed as done when it was exercised against the real 66-PDF library and
+is only listed as done when it was exercised against the real library and
 the result was observed.
 
 ---
 
 ## 1. What the app is
 
-A local-first Windows desktop workspace for RTU Kota (B.Tech Mechanical, III
-semester) and GATE Mechanical Engineering preparation, built on top of the
-existing study library at the repository root.
+A local-first desktop workspace for **RTU Kota (B.Tech Mechanical, Semesters 1–8)**
+and **GATE Mechanical Engineering** preparation, built on top of the student's
+study library without altering original files.
 
-- The library PDFs are **never modified**. They are read in place; annotations,
-  notes, bookmarks and progress live in a local SQLite database and are exported
-  to a *copy* when the user asks for an annotated PDF.
-- No network calls, no accounts, no paid APIs, no telemetry.
-- Everything works offline after install.
+- All core features (PDF Reader, FTS5 Search, Annotations, Formula Vault,
+  Flashcards, Syllabus Tracker, Offline Question Bank, and Exams) work offline
+  on local `node:sqlite`.
+- The library PDFs are **never modified**. Highlights, sticky notes, bookmarks,
+  and progress live in `%APPDATA%\MECHSTUDY OS\data\mechstudy.db` and export only
+  to new copies (`pdf-lib`).
+- Optional cloud features strictly require user opt-in: **Google AI Studio
+  (`@google/genai` `v1beta`)** using the user's own API key (`safeStorage`-encrypted),
+  and **Auto-Lecture Video Factory** driving the user's own NotebookLM session via
+  real local Chrome/Edge over `127.0.0.1` CDP (`nlm-chrome-profile`).
+- Registered IPC surface: **284 typed `ipcMain.handle` handlers** across 23 SQLite
+  forward-only migrations (`v23`).
+
+### v2.0.0 Highlights (Verified)
+- **Auto-Lecture Video Factory:** `videoFactorySources.ts` picks detailed notes
+  first and safely splits oversized PDFs into OS temp chunks (`pdf-lib`);
+  `videoFactoryPlanner.ts` generates 100% syllabus coverage dual prompts
+  (`topicPrompt` + `visualPrompt`); `notebooklmAutomation.ts` connects over
+  loopback CDP, verifies the configured format (`Explainer` / `Short` /
+  `Cinematic`), injects Custom Visual Style + Topic prompts, sweeps finished
+  Studio cards via hover -> `⋮` -> `Download`, deduplicates via
+  `nlm_downloaded_artifacts` (`v23`), parses exact NotebookLM reset/schedule times,
+  auto-prunes completed queues beyond the configured History limit (default 5),
+  and `videoFolderWatcher.ts` imports finished `.mp4` files into `lectures`.
+- **Centralized Video Factory Controls:** Dedicated **Settings → Video Factory**
+  tab (`format`, `historyLimit`, `cooldownHours`, `autoSweep`) and **VideoFactoryDrawer**
+  **Active Queue** vs **History** sub-tabs.
+- **3-Level Lectures Drill-Down:** `Subjects → Units → Topic Videos` layout in
+  `LecturesPage.tsx` with breadcrumbs, Continue Watching banner, coverage verdicts,
+  and DND Focus Player (`mechstudy://video/:id`).
+- **Clean Dead-Code Removal & `.gitignore`:** Removed remaining legacy
+  `startOllama` / `ollamaHost` stubs and excluded `Video/`, `.mp4`, `.exe`, and
+  Chrome profile directories from git tracking.
 
 ---
 

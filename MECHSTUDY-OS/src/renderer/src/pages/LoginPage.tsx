@@ -1,12 +1,11 @@
 import React from 'react';
-import { Shield, KeyRound, Mail, User, Lock, ArrowRight, CheckCircle2, AlertTriangle, Sparkles, BookOpen } from 'lucide-react';
+import { Shield, Mail, User, Lock, ArrowRight, AlertTriangle, BookOpen } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../lib/api';
 
 export function LoginPage() {
   const setPage = useApp(s => s.setPage);
   const setCurrentUser = useApp(s => s.setCurrentUser);
-  const currentUser = useApp(s => s.currentUser);
   const toast = useApp(s => s.toast);
 
   const [mode, setMode] = React.useState<'login' | 'register'>('login');

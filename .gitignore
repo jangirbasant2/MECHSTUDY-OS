@@ -22,7 +22,17 @@
 Assigment/
 Book/
 Gate paper and answer key/
+Video/
 .freebuff/
+
+# Video files (generated lectures & user recordings)
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi
+nlm-chrome-profile/
+nlm-browser-profile/
 
 # ------------------------------------------------------------------------------
 # 2. Local Databases & User Caches (Personal data in %APPDATA%)

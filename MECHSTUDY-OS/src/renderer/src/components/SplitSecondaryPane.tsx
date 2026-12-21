@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
-  ChevronLeft, ChevronRight, ZoomIn, ZoomOut, X, FileText, Loader2, Maximize2
+  ChevronLeft, ChevronRight, ZoomIn, ZoomOut, X, FileText, Loader2
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { openDocument, renderPage, type PdfDoc } from '../lib/pdf';

@@ -28,7 +28,7 @@ import {
   setTopicProgress, topicProgressMap, dueReviews, allReviews, gradeReview,
   analyticsSummary, practiceAccuracyByTopic, generateAdaptiveDailyPlan,
 } from './services/study';
-import { search, indexPageText } from './services/search';
+import { search } from './services/search';
 import { indexTextLayer, indexAllTextLayers, searchInDocument } from './services/indexer';
 import { inspectPdf, extractPages } from './services/pdf';
 import { exportAnnotatedPdf, exportNotesMarkdown, pageOperations, defaultExportPath, compileCheatSheetPdf, compilePocketBookletPdf } from './services/export';
@@ -119,9 +119,20 @@ import { manualLinkDocument, autoMatchAllDocuments, getDocumentSyllabusLinks } f
 import {
   ingestPyqPdf, ingestPyqDirectory, getRtuPyqList, getGatePyqList, createRtuExamPaper, listRtuExamPapers, getGateCbtPaper,
   updateRtuPyq, deleteRtuPyq, updateGatePyq, deleteGatePyq,
-  recordGateMistakes, getGateMistakes, updateGateMistake, deleteGateMistake,
+  recordGateMistakes, submitGateAttempt, getGateMistakes, updateGateMistake, deleteGateMistake,
   evaluateRtuAnswers, exportRtuPaper
 } from './services/pyqIngest';
+import {
+  getNotebookLmAuthStatus, openNotebookLmSignIn, createVideoGenPlan,
+  startOrResumeVideoGenJob, pauseVideoGenJob, deleteVideoGenJob,
+  listVideoGenJobs, getVideoGenJobDetail, getSubjectStudyRoadmap,
+  manualAttachVideoToItem, openVideoChunksFolder, onVideoFactoryProgress,
+  syncReadyNotebookVideos, getVideoFactorySettings, updateVideoFactorySettings,
+} from './services/videoFactory';
+import {
+  ensureDownloadsVideoFolder,
+  scanAndSyncDownloadsVideoFolder,
+} from './services/videoFolderWatcher';
 
 /* ------------------------------------------------------------------ */
 
@@ -718,10 +729,6 @@ export function registerIpc(): void {
   handle('ai:testKey', async ({ apiKey, model }) => {
     return testGeminiApiKey(apiKey, model);
   });
-  handle('ai:startOllama', () => ({
-    started: true,
-    message: 'Google AI Studio active',
-  }));
   handle('ai:listModels', () => [
     { name: 'gemini-2.5-flash', model: 'gemini-2.5-flash', size: 0, parameterSize: 'Fast, Multimodal & Highly Reliable (Default)', family: 'Google AI Studio' },
     { name: 'gemini-2.5-flash-lite', model: 'gemini-2.5-flash-lite', size: 0, parameterSize: 'Ultra-Fast Lightweight Flash', family: 'Google AI Studio' },
@@ -931,7 +938,8 @@ export function registerIpc(): void {
   handle('pyq:deleteRtu', ({ id }) => deleteRtuPyq(Number(id)));
   handle('pyq:updateGate', ({ id, patch }) => updateGatePyq(Number(id), patch));
   handle('pyq:deleteGate', ({ id }) => deleteGatePyq(Number(id)));
-  handle('pyq:recordGateMistakes', ({ attemptId, mistakes }) => recordGateMistakes(Number(attemptId), mistakes));
+  handle('pyq:recordGateMistakes', ({ attemptId, mistakes }) => recordGateMistakes(attemptId ? Number(attemptId) : null, mistakes));
+  handle('pyq:submitGateAttempt', (payload) => submitGateAttempt(payload));
   handle('pyq:getGateMistakes', ({ subjectName, section, reviewed }) =>
     getGateMistakes(subjectName, section, reviewed !== undefined ? Number(reviewed) : undefined)
   );
@@ -1067,4 +1075,62 @@ export function registerIpc(): void {
   handle('admin:generateLicenseKeys', ({ count, note }) => generateLicenseKeys(count ? Number(count) : 5, note));
   handle('admin:listLicenseKeys', () => listLicenseKeys());
   handle('admin:revokeLicense', ({ userId }) => revokeUserLicense(Number(userId)));
+
+  /* ---------------- Auto-Lecture Video Factory (Gemini + NotebookLM) ---------------- */
+  onVideoFactoryProgress((ev) => {
+    send('videoFactory:progress', ev);
+    if (ev.stage === 'imported' || ev.stage === 'completed_item') {
+      send('lectures:updated', { at: new Date().toISOString(), jobId: ev.jobId });
+    }
+  });
+  handle('videoFactory:checkAuth', () => getNotebookLmAuthStatus());
+  handle('videoFactory:getSettings', () => getVideoFactorySettings());
+  handle('videoFactory:updateSettings', ({ patch }) => updateVideoFactorySettings(patch ?? {}));
+  handle('videoFactory:openLoginWindow', () => openNotebookLmSignIn());
+  handle('videoFactory:createPlan', (input) => createVideoGenPlan(input));
+  handle('videoFactory:startOrResume', ({ jobId, forceResumeNow, headless }) =>
+    startOrResumeVideoGenJob(Number(jobId), { forceResumeNow, headless }),
+  );
+  handle('videoFactory:pause', ({ jobId }) => pauseVideoGenJob(Number(jobId)));
+  handle('videoFactory:deleteJob', ({ jobId }) => deleteVideoGenJob(Number(jobId)));
+  handle('videoFactory:listJobs', (filter) => listVideoGenJobs(filter ?? undefined));
+  handle('videoFactory:getJob', ({ jobId }) => getVideoGenJobDetail(Number(jobId)));
+  handle('videoFactory:getRoadmap', ({ subjectId, mode }) =>
+    getSubjectStudyRoadmap(Number(subjectId), mode === 'GATE' ? 'GATE' : 'RTU'),
+  );
+  handle('videoFactory:manualAttachVideo', async ({ itemId, filePath }) => {
+    let targetPath = filePath ? String(filePath) : '';
+    if (!targetPath) {
+      const res = await dialog.showOpenDialog(mainWindow ?? undefined as any, {
+        title: 'Attach Downloaded NotebookLM Lecture Video (.mp4)',
+        properties: ['openFile'],
+        filters: [{ name: 'Lecture Video Files', extensions: ['mp4', 'webm', 'mkv', 'mov'] }],
+      });
+      if (res.canceled || !res.filePaths.length) {
+        throw new Error('No video file selected.');
+      }
+      targetPath = res.filePaths[0];
+    }
+    return manualAttachVideoToItem(Number(itemId), targetPath);
+  });
+  handle('videoFactory:openChunksFolder', ({ jobId }) => openVideoChunksFolder(Number(jobId)));
+  handle('videoFactory:openDownloadsFolder', async () => {
+    const dir = ensureDownloadsVideoFolder();
+    await shell.openPath(dir);
+    return dir;
+  });
+  handle('videoFactory:syncDownloadsFolder', async () => {
+    const res = await scanAndSyncDownloadsVideoFolder({ skipStabilityDelay: true });
+    if (res.importedCount > 0) {
+      send('lectures:updated', { at: new Date().toISOString(), count: res.importedCount });
+    }
+    return res;
+  });
+  handle('videoFactory:syncReadyVideos', async (opts) => {
+    const res = await syncReadyNotebookVideos(opts ?? undefined);
+    if (res.importedCount > 0) {
+      send('lectures:updated', { at: new Date().toISOString(), count: res.importedCount });
+    }
+    return res;
+  });
 }

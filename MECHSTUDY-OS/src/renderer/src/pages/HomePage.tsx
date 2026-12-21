@@ -10,7 +10,7 @@ import {
 } from '../components/ui';
 import { QuickDrillModal } from '../components/QuickDrillModal';
 import {
-  bytes, dateLabel, hours, pct, relativeDays, seconds, todayIso,
+  dateLabel, hours, pct, relativeDays, todayIso,
 } from '../lib/format';
 import type {
   AnalyticsSummary, DocumentRow, ProgressSummary, ReviewRow, TaskRow, UserProfile, DueRevisionTopic,

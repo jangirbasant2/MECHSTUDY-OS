@@ -1,9 +1,9 @@
 import React from 'react';
 import {
   Plus, Play, Check, Trash2, Clock, CalendarDays, Timer, Square, Pause,
-  ChevronDown, ChevronRight, AlertTriangle, FileText, Coffee, BookOpen,
-  Sparkles, CheckCircle2, MoreVertical, Edit3, Eye, History, ListTodo,
-  Filter, CheckCircle, Mail, Send, Calendar,
+  AlertTriangle, FileText, Coffee,
+  Sparkles, MoreVertical, Edit3, Eye, History, ListTodo,
+  Mail,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -1585,7 +1585,7 @@ function AiPlanOverview({
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-semibold tracking-tight">AI Study Plan: {topicName}</h3>
-              <Badge color="var(--color-accent)">🤖 Ollama AI Plan</Badge>
+              <Badge color="var(--color-accent)">✨ Gemini AI Plan</Badge>
             </div>
             <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
               {subjectName} · {tasks.length} structured sessions · {totalMin} minutes total

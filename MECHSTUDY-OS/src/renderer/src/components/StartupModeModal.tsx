@@ -1,4 +1,3 @@
-import React from 'react';
 import { GraduationCap, Target, ArrowRight } from 'lucide-react';
 import { useApp } from '../store';
 

@@ -4,8 +4,8 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
-  StickyNote, NotebookPen, Highlighter, Bookmark, Plus, Trash2, Search, Check,
-  X, ExternalLink, Save, Eye, Pencil, FileText,
+  StickyNote, NotebookPen, Highlighter, Bookmark, Plus, Trash2, Search,
+  ExternalLink, Save, Eye, Pencil, FileText,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';

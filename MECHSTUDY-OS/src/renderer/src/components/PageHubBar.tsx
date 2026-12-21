@@ -1,4 +1,3 @@
-import React from 'react';
 import { ArrowRight, BookOpen } from 'lucide-react';
 import { useApp, type PageId } from '../store';
 

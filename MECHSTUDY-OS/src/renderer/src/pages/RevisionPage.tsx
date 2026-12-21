@@ -1,12 +1,12 @@
 import React from 'react';
 import {
-  Repeat2, Check, X, CalendarClock, Flame, ArrowRight, GraduationCap, AlertTriangle,
-  Brain, TrendingUp, Layers, FileText, Loader2
+  Repeat2, Check, CalendarClock,
+  Brain, FileText, Loader2
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import {
-  Badge, EmptyState, ErrorState, Loading, ProgressBar, SectionHeader, Stat, Tabs,
+  Badge, EmptyState, ErrorState, Loading, SectionHeader, Stat, Tabs,
 } from '../components/ui';
 import { FlashcardDeck } from '../components/FlashcardDeck';
 import { dateLabel, pct, relativeDays, shortDate } from '../lib/format';

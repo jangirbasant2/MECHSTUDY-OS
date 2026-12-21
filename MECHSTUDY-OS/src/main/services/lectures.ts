@@ -124,12 +124,19 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
         items.length === 1 && item.title?.trim()
           ? item.title.trim().slice(0, 200)
           : defaultTitleFromPath(safePath).slice(0, 200);
+      const topicSummary = item.topicSummary?.trim()
+        ? item.topicSummary.trim().slice(0, 1500)
+        : null;
 
-      const existing = get<{ id: number }>('SELECT id FROM lectures WHERE file_path = ?', safePath);
+      const existing = get<{ id: number }>(
+        'SELECT id FROM lectures WHERE LOWER(file_path) = LOWER(?)',
+        safePath,
+      );
       if (existing) {
         run(
           `UPDATE lectures
-           SET mode = ?, semester = ?, subject_id = ?, unit_id = ?, chapter_name = ?, title = ?
+           SET mode = ?, semester = ?, subject_id = ?, unit_id = ?, chapter_name = ?, title = ?,
+               topic_summary = COALESCE(?, topic_summary)
            WHERE id = ?`,
           mode,
           semester,
@@ -137,19 +144,21 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
           unitId,
           chapterName,
           title,
+          topicSummary,
           existing.id,
         );
         insertedIds.push(existing.id);
       } else {
         const res = run(
-          `INSERT INTO lectures (mode, semester, subject_id, unit_id, chapter_name, title, file_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO lectures (mode, semester, subject_id, unit_id, chapter_name, title, topic_summary, file_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           mode,
           semester,
           subjectId,
           unitId,
           chapterName,
           title,
+          topicSummary,
           safePath,
         );
         insertedIds.push(Number(res.lastInsertRowid));

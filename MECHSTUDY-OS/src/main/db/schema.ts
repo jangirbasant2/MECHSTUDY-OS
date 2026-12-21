@@ -949,5 +949,101 @@ CREATE INDEX IF NOT EXISTS idx_lectures_mode ON lectures(mode);
 CREATE INDEX IF NOT EXISTS idx_lectures_subject ON lectures(subject_id);
 CREATE INDEX IF NOT EXISTS idx_lectures_unit ON lectures(unit_id);
 `
+  },
+  {
+    version: 19,
+    name: 'v2_lectures_topic_and_profile_semester',
+    sql: `
+ALTER TABLE lectures ADD COLUMN topic_summary TEXT;
+ALTER TABLE user_profile ADD COLUMN current_semester INTEGER NOT NULL DEFAULT 3;
+`
+  },
+  {
+    version: 20,
+    name: 'v2_pyq_figures_and_mistakes',
+    sql: `
+ALTER TABLE rtu_pyqs ADD COLUMN figure_path TEXT;
+ALTER TABLE gate_pyqs ADD COLUMN figure_path TEXT;
+ALTER TABLE gate_mistakes ADD COLUMN figure_path TEXT;
+ALTER TABLE mistakes ADD COLUMN figure_path TEXT;
+`
+  },
+  {
+    version: 21,
+    name: 'v2_auto_lecture_video_factory',
+    sql: `
+CREATE TABLE IF NOT EXISTS video_gen_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode TEXT NOT NULL DEFAULT 'RTU',
+  semester INTEGER,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  subject_name TEXT NOT NULL,
+  subject_code TEXT,
+  notebook_name TEXT NOT NULL,
+  notebook_url TEXT,
+  source_docs_json TEXT NOT NULL DEFAULT '[]',
+  chunk_files_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'planning',
+  total_items INTEGER NOT NULL DEFAULT 0,
+  completed_items INTEGER NOT NULL DEFAULT 0,
+  cooldown_hours REAL NOT NULL DEFAULT 5,
+  retry_after TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_video_gen_jobs_subj ON video_gen_jobs(subject_id);
+CREATE INDEX IF NOT EXISTS idx_video_gen_jobs_status ON video_gen_jobs(status);
+
+CREATE TABLE IF NOT EXISTS video_gen_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id INTEGER NOT NULL REFERENCES video_gen_jobs(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  unit_number INTEGER,
+  unit_title TEXT NOT NULL,
+  topic_ids_json TEXT NOT NULL DEFAULT '[]',
+  topic_titles_json TEXT NOT NULL DEFAULT '[]',
+  video_title TEXT NOT NULL,
+  prompt_text TEXT NOT NULL,
+  pyq_reference TEXT,
+  chunk_index INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending',
+  output_path TEXT,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL,
+  error_message TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_video_gen_items_job ON video_gen_items(job_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_video_gen_items_status ON video_gen_items(status);
+`
+  },
+  {
+    version: 22,
+    name: 'v2_video_gen_visual_prompts',
+    sql: `
+ALTER TABLE video_gen_items ADD COLUMN visual_prompt TEXT NOT NULL DEFAULT '';
+`
+  },
+  {
+    version: 23,
+    name: 'v2_video_gen_artifact_signatures',
+    sql: `
+ALTER TABLE video_gen_items ADD COLUMN nlm_artifact_signature TEXT;
+CREATE TABLE IF NOT EXISTS nlm_downloaded_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  notebook_url TEXT NOT NULL DEFAULT '',
+  signature TEXT NOT NULL UNIQUE,
+  artifact_title TEXT NOT NULL,
+  duration_text TEXT NOT NULL DEFAULT '',
+  file_path TEXT NOT NULL,
+  lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL,
+  job_item_id INTEGER REFERENCES video_gen_items(id) ON DELETE SET NULL,
+  downloaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_nlm_artifacts_sig ON nlm_downloaded_artifacts(signature);
+`
   }
 ];

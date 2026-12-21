@@ -1,11 +1,25 @@
 import React from 'react';
 import {
-  BellOff, Bell, CheckCircle2, Circle, Clock, FolderPlus, Maximize2, Minimize2,
-  Pause, Play, PlayCircle, RotateCcw, RotateCw, Search, Sparkles, Trash2, Volume2, VolumeX, ArrowLeft,
+  AlertTriangle, ArrowLeft, ArrowRight, Bell, BellOff, BookOpen, CheckCircle2,
+  ChevronRight, Circle, Clock, FolderOpen, FolderPlus, Layers, LayoutGrid, List,
+  Maximize2, MessageSquare, Minimize2, Pause, Play, PlayCircle, Plus, RefreshCw,
+  RotateCcw, RotateCw, Search, Sparkles, Trash2, Volume2, VolumeX,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import {
+  buildSubjectCards,
+  buildUnitCardsForSubject,
+  computeLecturesProgress,
+  formatLectureDuration as formatDuration,
+  pickBestDetailedNotesDoc,
+  pickContinueWatchingLecture,
+  pickUnassignedSubjectLectures,
+  type UnitCardModel,
+  type UnitCoverageVerdict,
+} from '../lib/lecturesUiHelpers';
 import { useApp } from '../store';
 import { EmptyState, Loading, Modal, Spinner } from '../components/ui';
+import { VideoFactoryDrawer } from '../components/VideoFactoryDrawer';
 import type {
   LectureRow,
   LectureVideoAnalysisProgress,
@@ -15,35 +29,37 @@ import type {
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-function formatDuration(totalSec: number): string {
-  const s = Math.max(0, Math.floor(totalSec || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-  }
-  return `${m}:${String(sec).padStart(2, '0')}`;
-}
-
 export function LecturesPage() {
   const activeExamMode = useApp(s => s.activeExamMode);
   const toast = useApp(s => s.toast);
   const setLecturePlaying = useApp(s => s.setLecturePlaying);
   const isLecturePlaying = useApp(s => s.isLecturePlaying);
+  const openDocument = useApp(s => s.openDocument);
+  const openTopic = useApp(s => s.openTopic);
+  const openAiWithPrompt = useApp(s => s.openAiWithPrompt);
 
   const trackMode: 'RTU' | 'GATE' = activeExamMode === 'GATE' ? 'GATE' : 'RTU';
 
   const [lectures, setLectures] = React.useState<LectureRow[] | null>(null);
   const [tree, setTree] = React.useState<TreeSubject[]>([]);
+
+  // 3-Level Drill-down State:
+  // Level 1: selectedSubjectKey === null (Subjects Grid)
+  // Level 2: selectedSubjectKey !== null && selectedUnitKey === null (Units Grid)
+  // Level 3: selectedUnitKey !== null (Topic Videos List/Grid)
   const [semester, setSemester] = React.useState<number | 'all'>('all');
-  const [subjectId, setSubjectId] = React.useState<number | 'all'>('all');
-  const [unitId, setUnitId] = React.useState<number | 'all'>('all');
+  const [selectedSubjectKey, setSelectedSubjectKey] = React.useState<number | '__unassigned__' | null>(null);
+  const [selectedUnitKey, setSelectedUnitKey] = React.useState<string | null>(null);
+
+  // Level 3 filters (preserved cleanly when navigating up/down)
   const [statusFilter, setStatusFilter] = React.useState<'all' | 'unwatched' | 'watched'>('all');
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [viewMode, setViewMode] = React.useState<'list' | 'grid'>('list');
 
   const [activeLectureId, setActiveLectureId] = React.useState<number | null>(null);
   const [addModalOpen, setAddModalOpen] = React.useState(false);
+  const [videoFactoryOpen, setVideoFactoryOpen] = React.useState(false);
+  const [syncingDownloads, setSyncingDownloads] = React.useState(false);
 
   const loadData = React.useCallback(async () => {
     try {
@@ -64,11 +80,18 @@ export function LecturesPage() {
 
   React.useEffect(() => {
     setSemester('all');
-    setSubjectId('all');
-    setUnitId('all');
+    setSelectedSubjectKey(null);
+    setSelectedUnitKey(null);
     setActiveLectureId(null);
     void loadData();
   }, [trackMode, loadData]);
+
+  // Auto-refresh immediately when Downloads\video watcher or Video Factory imports a new .mp4
+  React.useEffect(() => {
+    return api.lectures.onUpdated(() => {
+      void loadData();
+    });
+  }, [loadData]);
 
   // Safety guarantee: exiting LecturesPage ALWAYS restores notifications immediately
   React.useEffect(() => {
@@ -77,6 +100,31 @@ export function LecturesPage() {
       void api.lectures.setDnd(false);
     };
   }, [setLecturePlaying]);
+
+  const handleOpenDownloadsVideoFolder = async () => {
+    try {
+      await api.videoFactory.openDownloadsFolder();
+    } catch (err: any) {
+      toast(err?.message || 'Could not open Downloads\\video folder', 'error');
+    }
+  };
+
+  const handleSyncDownloadsNow = async () => {
+    setSyncingDownloads(true);
+    try {
+      const res = await api.videoFactory.syncDownloadsFolder();
+      if (res.importedCount > 0) {
+        toast(`Synced & imported ${res.importedCount} new lecture video(s) from Downloads\\video.`, 'success');
+        await loadData();
+      } else {
+        toast(`Scanned Downloads\\video (${res.scannedCount} .mp4 file(s)) — everything is already synced.`, 'info');
+      }
+    } catch (err: any) {
+      toast(err?.message || 'Failed syncing Downloads\\video folder', 'error');
+    } finally {
+      setSyncingDownloads(false);
+    }
+  };
 
   const semestersAvailable = React.useMemo(() => {
     const sems = new Set<number>();
@@ -91,48 +139,112 @@ export function LecturesPage() {
     return tree.filter(s => s.semester === semester);
   }, [tree, trackMode, semester]);
 
-  const selectedSubject = React.useMemo(
-    () => (subjectId === 'all' ? null : filteredSubjects.find(s => s.id === subjectId) ?? null),
-    [filteredSubjects, subjectId],
+  const semesterScopedLectures = React.useMemo(() => {
+    if (!lectures) return [];
+    if (trackMode !== 'RTU' || semester === 'all') return lectures;
+    return lectures.filter(l => l.semester === semester);
+  }, [lectures, trackMode, semester]);
+
+  const subjectCards = React.useMemo(
+    () => buildSubjectCards(filteredSubjects, semesterScopedLectures),
+    [filteredSubjects, semesterScopedLectures],
   );
 
-  const filteredLectures = React.useMemo(() => {
-    if (!lectures) return [];
+  const unassignedSubjectLectures = React.useMemo(
+    () => (semester === 'all' || trackMode === 'GATE'
+      ? pickUnassignedSubjectLectures(tree, semesterScopedLectures)
+      : semesterScopedLectures.filter(l => l.subject_id == null)),
+    [tree, semesterScopedLectures, semester, trackMode],
+  );
+
+  const selectedSubjectCard = React.useMemo(
+    () => (typeof selectedSubjectKey === 'number'
+      ? subjectCards.find(c => c.subject.id === selectedSubjectKey) ?? null
+      : null),
+    [subjectCards, selectedSubjectKey],
+  );
+
+  const unitCards = React.useMemo(() => {
+    if (selectedSubjectKey === '__unassigned__') {
+      const progress = computeLecturesProgress(unassignedSubjectLectures);
+      const inProgressCount = unassignedSubjectLectures.filter(
+        l => !l.is_watched && l.last_position_sec > 0,
+      ).length;
+      const fallbackCard: UnitCardModel = {
+        key: 'unassigned',
+        unitId: null,
+        unitNumber: null,
+        title: 'General & Unassigned',
+        unit: null,
+        videoCount: progress.totalCount,
+        watchedCount: progress.watchedCount,
+        inProgressCount,
+        percent: progress.percent,
+        coverageVerdict: null,
+        previewTopics: [],
+        lectures: unassignedSubjectLectures,
+      };
+      return [fallbackCard];
+    }
+    if (!selectedSubjectCard) return [];
+    return buildUnitCardsForSubject(selectedSubjectCard.subject, selectedSubjectCard.lectures);
+  }, [selectedSubjectKey, selectedSubjectCard, unassignedSubjectLectures]);
+
+  const selectedUnitCard = React.useMemo(
+    () => (selectedUnitKey ? unitCards.find(u => u.key === selectedUnitKey) ?? null : null),
+    [unitCards, selectedUnitKey],
+  );
+
+  const level3FilteredLectures = React.useMemo(() => {
+    if (!selectedUnitCard) return [];
     const q = searchQuery.trim().toLowerCase();
-    return lectures.filter(l => {
-      if (trackMode === 'RTU' && semester !== 'all' && l.semester !== semester) return false;
-      if (subjectId !== 'all' && l.subject_id !== subjectId) return false;
-      if (unitId !== 'all' && l.unit_id !== unitId) return false;
+    return selectedUnitCard.lectures.filter(l => {
       if (statusFilter === 'watched' && !l.is_watched) return false;
       if (statusFilter === 'unwatched' && !!l.is_watched) return false;
       if (q) {
-        const hay = `${l.title} ${l.chapter_name} ${l.subject_name ?? ''} ${l.unit_title ?? ''}`.toLowerCase();
+        const hay = `${l.title} ${l.chapter_name} ${l.topic_summary ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [lectures, trackMode, semester, subjectId, unitId, statusFilter, searchQuery]);
+  }, [selectedUnitCard, statusFilter, searchQuery]);
+
+  const continueWatchingLecture = React.useMemo(
+    () => pickContinueWatchingLecture(semesterScopedLectures),
+    [semesterScopedLectures],
+  );
+
+  const overallProgress = React.useMemo(
+    () => computeLecturesProgress(semesterScopedLectures),
+    [semesterScopedLectures],
+  );
 
   const activeLecture = React.useMemo(
     () => (activeLectureId && lectures ? lectures.find(l => l.id === activeLectureId) ?? null : null),
     [activeLectureId, lectures],
   );
 
-  const groupedBySubjectUnit = React.useMemo(() => {
-    const groups = new Map<string, { header: string; subheader: string; items: LectureRow[] }>();
-    for (const item of filteredLectures) {
-      const sub = item.subject_name || 'General Lectures';
-      const unit = item.unit_title
-        ? `Unit ${item.unit_number ?? ''}: ${item.unit_title}`
-        : 'All Units';
-      const key = `${sub}::${unit}`;
-      if (!groups.has(key)) {
-        groups.set(key, { header: sub, subheader: unit, items: [] });
+  const drillLevel: 1 | 2 | 3 = selectedUnitCard
+    ? 3
+    : selectedSubjectCard || selectedSubjectKey === '__unassigned__'
+      ? 2
+      : 1;
+
+  const handleGoBack = () => {
+    if (drillLevel === 3) {
+      if (selectedSubjectKey === '__unassigned__') {
+        setSelectedUnitKey(null);
+        setSelectedSubjectKey(null);
+      } else {
+        setSelectedUnitKey(null);
       }
-      groups.get(key)!.items.push(item);
+      return;
     }
-    return Array.from(groups.values());
-  }, [filteredLectures]);
+    if (drillLevel === 2) {
+      setSelectedUnitKey(null);
+      setSelectedSubjectKey(null);
+    }
+  };
 
   const handleToggleWatched = async (lecture: LectureRow) => {
     try {
@@ -164,6 +276,44 @@ export function LecturesPage() {
     setLectures(prev => (prev ? prev.map(l => (l.id === updated.id ? updated : l)) : prev));
   }, []);
 
+  const handleReadDetailedNotes = async (
+    subject: TreeSubject,
+    unitCard: UnitCardModel,
+    verdict: UnitCoverageVerdict,
+  ) => {
+    try {
+      const docs = await api.library.list({ subjectId: subject.id });
+      const bestDoc = pickBestDetailedNotesDoc(docs, unitCard.unitId, unitCard.title);
+      if (bestDoc) {
+        openDocument(bestDoc.id, 1);
+        return;
+      }
+      if (unitCard.unit && verdict.missingTopics.length > 0) {
+        const missingName = verdict.missingTopics[0].toLowerCase();
+        const matchingTopic = unitCard.unit.topics.find(t => t.title.toLowerCase() === missingName);
+        if (matchingTopic) {
+          openTopic(matchingTopic.id, trackMode);
+          return;
+        }
+      }
+      toast('No detailed PDF notes found for this subject yet — import PDFs in Study Library.', 'info');
+    } catch (err: any) {
+      toast(err?.message || 'Could not open matching notes', 'error');
+    }
+  };
+
+  const handleAskAiTutor = (
+    subject: TreeSubject,
+    unitCard: UnitCardModel,
+    verdict: UnitCoverageVerdict,
+  ) => {
+    const unitLabel = unitCard.unitNumber != null ? `Unit ${unitCard.unitNumber}: ${unitCard.title}` : unitCard.title;
+    const topicsText = verdict.missingTopics.join(', ');
+    openAiWithPrompt(
+      `Teach the missing syllabus topics for ${subject.name} (${unitLabel}): ${topicsText}. Give a clear first-principles explanation with KaTeX derivations, a step-by-step worked numerical example, and key points from my detailed notes.`,
+    );
+  };
+
   if (lectures === null) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -174,128 +324,226 @@ export function LecturesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden" style={{ background: 'var(--color-bg)' }}>
-      {/* Header & Filters */}
-      <div className="shrink-0 border-b px-6 py-4" style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold tracking-tight">Study Lectures</h1>
-              <span
-                className="rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold border"
-                style={{
-                  borderColor: 'color-mix(in srgb, var(--color-accent) 40%, transparent)',
-                  background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
-                  color: 'var(--color-accent)',
-                }}
-              >
-                {trackMode} Track
-              </span>
-              {isLecturePlaying && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-amber-300">
-                  <BellOff size={11} /> Focus Mode Active — Notifications Muted
-                </span>
-              )}
+      {/* Clean Top Header Bar */}
+      {!activeLecture && (
+        <div className="shrink-0 border-b px-5 py-3.5" style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}>
+          <div className="mx-auto w-full max-w-7xl">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg font-bold tracking-tight">Study Lectures</h1>
+                  <span
+                    className="rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold"
+                    style={{
+                      borderColor: 'color-mix(in srgb, var(--color-accent) 40%, transparent)',
+                      background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                      color: 'var(--color-accent)',
+                    }}
+                  >
+                    {trackMode} Track
+                  </span>
+                  {isLecturePlaying && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-amber-300">
+                      <BellOff size={11} /> Focus Mode Active
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 truncate text-xs" style={{ color: 'var(--color-muted)' }}>
+                  Browse Subjects → Units → Topic Videos. Focus mode mutes desktop alerts automatically during playback.
+                </p>
+              </div>
+
+              {/* Only two primary action buttons + clean icon utilities */}
+              <div className="flex shrink-0 items-center gap-2">
+                <div
+                  className="flex items-center rounded-lg border p-0.5"
+                  style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                  role="group"
+                  aria-label="Folder utilities"
+                >
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon h-7 w-7"
+                    onClick={() => void handleOpenDownloadsVideoFolder()}
+                    title="Open Downloads\\video folder"
+                    aria-label="Open Downloads\\video folder"
+                    data-testid="open-downloads-video-btn"
+                  >
+                    <FolderOpen size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon h-7 w-7"
+                    disabled={syncingDownloads}
+                    onClick={() => void handleSyncDownloadsNow()}
+                    title="Sync Downloads\\video folder now"
+                    aria-label="Sync Downloads\\video folder now"
+                    data-testid="sync-downloads-video-btn"
+                  >
+                    <RefreshCw size={14} className={syncingDownloads ? 'animate-spin' : ''} />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-sm gap-1.5"
+                  style={{
+                    background: 'color-mix(in srgb, #8b5cf6 16%, transparent)',
+                    borderColor: 'color-mix(in srgb, #8b5cf6 42%, transparent)',
+                    color: 'var(--color-text)',
+                  }}
+                  onClick={() => setVideoFactoryOpen(true)}
+                  data-testid="video-factory-btn"
+                >
+                  <Sparkles size={14} className="text-purple-400" /> Generate Videos
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm gap-1.5"
+                  onClick={() => setAddModalOpen(true)}
+                  data-testid="add-lecture-btn"
+                >
+                  <Plus size={14} /> Add Lecture
+                </button>
+              </div>
             </div>
-            <p className="mt-0.5 text-xs" style={{ color: 'var(--color-muted)' }}>
-              Organize recorded or NotebookLM lectures by Subject, Unit &amp; Chapter. Distraction-free playback mutes alerts automatically.
-            </p>
-          </div>
 
-          <button
-            type="button"
-            className="btn btn-primary btn-sm gap-1.5"
-            onClick={() => setAddModalOpen(true)}
-            data-testid="add-lecture-btn"
-          >
-            <FolderPlus size={14} /> Add Lecture
-          </button>
-        </div>
-
-        {/* Clean Filter Bar: Semester (RTU) -> Subject -> Unit -> Search */}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {trackMode === 'RTU' && (
-            <select
-              className="input text-xs py-1.5"
-              value={semester === 'all' ? 'all' : String(semester)}
-              onChange={e => {
-                const v = e.target.value === 'all' ? 'all' : Number(e.target.value);
-                setSemester(v);
-                setSubjectId('all');
-                setUnitId('all');
-              }}
-              aria-label="Filter by semester"
-            >
-              <option value="all">All Semesters</option>
-              {semestersAvailable.map(sem => (
-                <option key={sem} value={sem}>Semester {sem}</option>
-              ))}
-            </select>
-          )}
-
-          <select
-            className="input text-xs py-1.5 max-w-[230px]"
-            value={subjectId === 'all' ? 'all' : String(subjectId)}
-            onChange={e => {
-              const v = e.target.value === 'all' ? 'all' : Number(e.target.value);
-              setSubjectId(v);
-              setUnitId('all');
-            }}
-            aria-label="Filter by subject"
-          >
-            <option value="all">All Subjects</option>
-            {filteredSubjects.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.code ? `${s.code} · ` : ''}{s.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="input text-xs py-1.5 max-w-[220px]"
-            value={unitId === 'all' ? 'all' : String(unitId)}
-            onChange={e => setUnitId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-            disabled={!selectedSubject || selectedSubject.units.length === 0}
-            aria-label="Filter by unit"
-          >
-            <option value="all">All Units</option>
-            {selectedSubject?.units.map(u => (
-              <option key={u.id} value={u.id}>
-                Unit {u.number}: {u.title}
-              </option>
-            ))}
-          </select>
-
-          <div className="relative flex-1 min-w-[180px] max-w-[280px]">
-            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-faint)]" />
-            <input
-              type="text"
-              className="input w-full pl-8 py-1.5 text-xs"
-              placeholder="Search chapter or lecture…"
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
-          </div>
-
-          <div className="ml-auto flex items-center gap-1 rounded-lg border p-0.5 text-[11px]"
-            style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}>
-            {(['all', 'unwatched', 'watched'] as const).map(st => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`rounded-md px-2.5 py-1 capitalize transition-colors ${
-                  statusFilter === st ? 'bg-[var(--color-accent)] text-white font-semibold' : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
-                }`}
+            {/* Interactive Breadcrumb / Level-1 Semester Strip */}
+            {drillLevel === 1 ? (
+              <div
+                className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t pt-2.5"
+                style={{ borderColor: 'var(--color-border)' }}
+                data-testid="lectures-level1-bar"
               >
-                {st}
-              </button>
-            ))}
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-semibold text-[var(--color-text)]">
+                    {trackMode === 'RTU'
+                      ? (semester === 'all' ? 'All Semesters · Subjects' : `Semester ${semester} · Subjects`)
+                      : 'GATE Mechanical · Subjects'}
+                  </span>
+                  <span style={{ color: 'var(--color-faint)' }}>•</span>
+                  <span className="tabular-nums" style={{ color: 'var(--color-muted)' }}>
+                    {subjectCards.length} Subjects · {overallProgress.watchedCount}/{overallProgress.totalCount} Videos Watched
+                  </span>
+                </div>
+
+                {trackMode === 'RTU' && semestersAvailable.length > 0 && (
+                  <div
+                    className="flex flex-wrap items-center gap-1"
+                    role="group"
+                    aria-label="Select RTU semester"
+                    data-testid="lectures-semester-pills"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSemester('all');
+                        setSelectedSubjectKey(null);
+                        setSelectedUnitKey(null);
+                      }}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        semester === 'all'
+                          ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                          : 'border-[var(--color-border)] bg-[var(--color-panel2)] text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                      }`}
+                    >
+                      All
+                    </button>
+                    {semestersAvailable.map(sem => (
+                      <button
+                        key={sem}
+                        type="button"
+                        onClick={() => {
+                          setSemester(sem);
+                          setSelectedSubjectKey(null);
+                          setSelectedUnitKey(null);
+                        }}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          semester === sem
+                            ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-white'
+                            : 'border-[var(--color-border)] bg-[var(--color-panel2)] text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                        }`}
+                        data-testid={`semester-pill-${sem}`}
+                      >
+                        Sem {sem}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <nav
+                className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5 text-xs"
+                style={{ borderColor: 'var(--color-border)' }}
+                aria-label="Lectures navigation breadcrumb"
+                data-testid="lectures-breadcrumb"
+              >
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  className="btn btn-ghost btn-sm h-7 gap-1 px-2 text-xs"
+                  data-testid="lectures-back-btn"
+                >
+                  <ArrowLeft size={13} /> Back
+                </button>
+
+                <span style={{ color: 'var(--color-faint)' }}>|</span>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedUnitKey(null);
+                    setSelectedSubjectKey(null);
+                  }}
+                  className="rounded px-1.5 py-0.5 font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]"
+                  data-testid="breadcrumb-all-subjects"
+                >
+                  All Subjects
+                </button>
+
+                <ChevronRight size={13} style={{ color: 'var(--color-faint)' }} />
+
+                {selectedSubjectKey === '__unassigned__' ? (
+                  <span className="font-semibold text-[var(--color-text)]">General & Unassigned</span>
+                ) : selectedSubjectCard ? (
+                  <>
+                    {drillLevel === 2 ? (
+                      <span className="font-semibold text-[var(--color-text)]">
+                        {selectedSubjectCard.subject.code ? `${selectedSubjectCard.subject.code} · ` : ''}
+                        {selectedSubjectCard.subject.name}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUnitKey(null)}
+                        className="rounded px-1.5 py-0.5 font-medium text-[var(--color-muted)] transition-colors hover:bg-[var(--color-hover)] hover:text-[var(--color-text)]"
+                        data-testid="breadcrumb-subject"
+                      >
+                        {selectedSubjectCard.subject.name}
+                      </button>
+                    )}
+
+                    {drillLevel === 3 && selectedUnitCard && (
+                      <>
+                        <ChevronRight size={13} style={{ color: 'var(--color-faint)' }} />
+                        <span className="truncate font-semibold text-[var(--color-text)]">
+                          {selectedUnitCard.unitNumber != null
+                            ? `Unit ${selectedUnitCard.unitNumber} · ${selectedUnitCard.title}`
+                            : selectedUnitCard.title}
+                        </span>
+                      </>
+                    )}
+                  </>
+                ) : null}
+              </nav>
+            )}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Main Content: Player OR Grouped Library */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      {/* Main Scrollable Stage */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         {activeLecture ? (
           <LecturePlayerView
             lecture={activeLecture}
@@ -303,136 +551,834 @@ export function LecturesPage() {
             onToggleWatched={() => void handleToggleWatched(activeLecture)}
             onProgressSaved={handleProgressSynced}
           />
-        ) : filteredLectures.length === 0 ? (
-          <EmptyState
-            icon={<PlayCircle size={28} />}
-            title={lectures.length === 0 ? 'No study lectures added yet' : 'No lectures match these filters'}
-            description={
-              lectures.length === 0
-                ? `Add local .mp4, .webm, .mkv, or .mov lecture videos for your ${trackMode} subjects. Your original files remain untouched on disk.`
-                : 'Try clearing one of the filters or add a new lecture to this chapter.'
-            }
-            action={(
-              <button type="button" className="btn btn-primary btn-sm gap-1.5" onClick={() => setAddModalOpen(true)}>
-                <FolderPlus size={14} /> Add Lecture
-              </button>
-            )}
-          />
-        ) : (
-          <div className="mx-auto max-w-5xl space-y-6">
-            {groupedBySubjectUnit.map(group => (
-              <section
-                key={`${group.header}-${group.subheader}`}
-                className="rounded-xl border overflow-hidden"
-                style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+        ) : drillLevel === 1 ? (
+          /* ================= LEVEL 1: SUBJECT-WISE GRID ================= */
+          <div className="mx-auto w-full max-w-7xl space-y-5" data-testid="lectures-level-1">
+            {continueWatchingLecture && (
+              <div
+                className="flex flex-col sm:flex-row sm:items-center gap-4 rounded-xl border p-3.5 transition-colors"
+                style={{
+                  borderColor: 'color-mix(in srgb, var(--color-accent) 35%, var(--color-border))',
+                  background: 'linear-gradient(135deg, color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)), var(--color-panel))',
+                }}
+                data-testid="continue-watching-strip"
               >
-                <div
-                  className="flex items-center justify-between border-b px-4 py-2.5"
-                  style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                <button
+                  type="button"
+                  onClick={() => setActiveLectureId(continueWatchingLecture.id)}
+                  className="group relative flex h-24 w-full sm:w-44 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-slate-950/90"
+                  style={{ borderColor: 'var(--color-border2)' }}
+                  aria-label={`Resume ${continueWatchingLecture.title}`}
                 >
-                  <div>
-                    <div className="text-xs font-bold text-[var(--color-text)]">{group.header}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>{group.subheader}</div>
+                  <div className="flex items-end gap-1 opacity-30">
+                    <span className="h-4 w-1 rounded-full bg-blue-400" />
+                    <span className="h-7 w-1 rounded-full bg-blue-400" />
+                    <span className="h-5 w-1 rounded-full bg-purple-400" />
+                    <span className="h-8 w-1 rounded-full bg-blue-400" />
+                    <span className="h-3 w-1 rounded-full bg-purple-400" />
                   </div>
-                  <span className="text-[11px]" style={{ color: 'var(--color-faint)' }}>
-                    {group.items.length} video{group.items.length === 1 ? '' : 's'}
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/25 transition-colors group-hover:bg-black/40">
+                    <span
+                      className="flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition-transform group-hover:scale-105"
+                      style={{ background: 'var(--color-accent)', color: '#fff' }}
+                    >
+                      <Play size={16} className="ml-0.5 fill-current" />
+                    </span>
+                  </div>
+                  <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                    {formatDuration(continueWatchingLecture.last_position_sec)}
+                    {continueWatchingLecture.duration_sec > 0 ? ` / ${formatDuration(continueWatchingLecture.duration_sec)}` : ''}
                   </span>
+                </button>
+
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider"
+                      style={{
+                        background: 'color-mix(in srgb, var(--color-accent) 18%, transparent)',
+                        color: 'var(--color-accent)',
+                      }}
+                    >
+                      Continue Watching
+                    </span>
+                    {continueWatchingLecture.subject_name && (
+                      <span className="text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                        {continueWatchingLecture.subject_name}
+                        {continueWatchingLecture.unit_title ? ` · Unit ${continueWatchingLecture.unit_number ?? 1}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-sm font-bold text-[var(--color-text)]">
+                    {continueWatchingLecture.title}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="h-1.5 flex-1 max-w-md overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${
+                            continueWatchingLecture.duration_sec > 0
+                              ? Math.min(100, Math.round((continueWatchingLecture.last_position_sec / continueWatchingLecture.duration_sec) * 100))
+                              : 15
+                          }%`,
+                          background: 'var(--color-accent)',
+                        }}
+                      />
+                    </div>
+                    <span className="shrink-0 text-[11px] font-medium tabular-nums" style={{ color: 'var(--color-muted)' }}>
+                      Resume {formatDuration(continueWatchingLecture.last_position_sec)}
+                      {continueWatchingLecture.duration_sec > 0 ? ` / ${formatDuration(continueWatchingLecture.duration_sec)}` : ''}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="divide-y" style={{ borderColor: 'var(--color-border)' }}>
-                  {group.items.map(item => {
-                    const pct =
-                      item.duration_sec > 0
-                        ? Math.min(100, Math.round((item.last_position_sec / item.duration_sec) * 100))
-                        : 0;
-                    return (
-                      <div
-                        key={item.id}
-                        className="flex items-center gap-3 px-4 py-3 hover:bg-[var(--color-hover)] transition-colors"
+                <button
+                  type="button"
+                  onClick={() => setActiveLectureId(continueWatchingLecture.id)}
+                  className="btn btn-primary btn-sm shrink-0 gap-1.5 self-start sm:self-center"
+                  data-testid="continue-watching-resume-btn"
+                >
+                  <Play size={13} className="fill-current" /> Resume
+                </button>
+              </div>
+            )}
+
+            {subjectCards.length === 0 && unassignedSubjectLectures.length === 0 ? (
+              <EmptyState
+                icon={<PlayCircle size={28} />}
+                title="No subjects or lectures yet"
+                description={`Add local .mp4, .webm, .mkv, or .mov lecture videos for ${trackMode} or generate chapter videos using NotebookLM.`}
+                action={(
+                  <button type="button" className="btn btn-primary btn-sm gap-1.5" onClick={() => setAddModalOpen(true)}>
+                    <Plus size={14} /> Add Lecture
+                  </button>
+                )}
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="subjects-card-grid">
+                {subjectCards.map(card => {
+                  const hasVideos = card.videoCount > 0;
+                  return (
+                    <button
+                      key={card.subject.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubjectKey(card.subject.id);
+                        setSelectedUnitKey(null);
+                      }}
+                      className="group flex flex-col justify-between rounded-xl border p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--color-accent)] hover:shadow-md"
+                      style={{
+                        borderColor: hasVideos
+                          ? 'color-mix(in srgb, var(--color-accent) 28%, var(--color-border))'
+                          : 'var(--color-border)',
+                        background: 'var(--color-panel)',
+                      }}
+                      data-testid={`subject-card-${card.subject.id}`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {card.subject.code && (
+                              <span
+                                className="rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold"
+                                style={{
+                                  borderColor: 'color-mix(in srgb, var(--color-accent) 35%, transparent)',
+                                  background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                                  color: 'var(--color-accent)',
+                                }}
+                              >
+                                {card.subject.code}
+                              </span>
+                            )}
+                            {trackMode === 'RTU' && semester === 'all' && card.subject.semester && (
+                              <span className="rounded-md border border-[var(--color-border)] bg-[var(--color-panel2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-muted)]">
+                                Sem {card.subject.semester}
+                              </span>
+                            )}
+                            {card.subject.isPractical && (
+                              <span className="rounded-md border border-[var(--color-border)] bg-[var(--color-panel2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-muted)]">
+                                Lab
+                              </span>
+                            )}
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-muted)] transition-colors group-hover:text-[var(--color-accent)]">
+                            Explore Units <ArrowRight size={12} className="transition-transform group-hover:translate-x-0.5" />
+                          </span>
+                        </div>
+
+                        <h2 className="line-clamp-2 text-[15px] font-bold leading-snug text-[var(--color-text)]">
+                          {card.subject.name}
+                        </h2>
+                      </div>
+
+                      <div className="mt-4 space-y-2">
+                        <div className="flex items-center justify-between text-xs" style={{ color: 'var(--color-muted)' }}>
+                          <span className="inline-flex items-center gap-1">
+                            <Layers size={12} /> {card.unitCount} {card.unitCount === 1 ? 'Unit' : 'Units'} · {card.videoCount} {card.videoCount === 1 ? 'Video' : 'Videos'}
+                          </span>
+                          <span className="font-medium tabular-nums">
+                            {hasVideos ? `${card.watchedCount}/${card.videoCount} watched · ${card.percent}%` : 'No videos yet'}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${card.percent}%`,
+                              background: card.percent === 100 && hasVideos ? '#10b981' : 'var(--color-accent)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                {unassignedSubjectLectures.length > 0 && (() => {
+                  const prog = computeLecturesProgress(unassignedSubjectLectures);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSubjectKey('__unassigned__');
+                        setSelectedUnitKey('unassigned');
+                      }}
+                      className="group flex flex-col justify-between rounded-xl border p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--color-accent)]"
+                      style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                      data-testid="subject-card-unassigned"
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded-md border border-[var(--color-border)] bg-[var(--color-panel2)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-muted)]">
+                            GENERAL
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-muted)] group-hover:text-[var(--color-accent)]">
+                            Open Videos <ArrowRight size={12} />
+                          </span>
+                        </div>
+                        <h2 className="text-[15px] font-bold text-[var(--color-text)]">General & Unassigned</h2>
+                      </div>
+                      <div className="mt-4 space-y-2">
+                        <div className="flex items-center justify-between text-xs" style={{ color: 'var(--color-muted)' }}>
+                          <span>{prog.totalCount} {prog.totalCount === 1 ? 'Video' : 'Videos'}</span>
+                          <span className="tabular-nums">{prog.watchedCount}/{prog.totalCount} watched · {prog.percent}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                          <div className="h-full rounded-full" style={{ width: `${prog.percent}%`, background: 'var(--color-accent)' }} />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+        ) : drillLevel === 2 && selectedSubjectCard ? (
+          /* ================= LEVEL 2: UNIT-WISE GRID ================= */
+          <div className="mx-auto w-full max-w-7xl space-y-5" data-testid="lectures-level-2">
+            {/* Subject Summary Strip */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4"
+              style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+              data-testid="level2-subject-summary"
+            >
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedSubjectCard.subject.code && (
+                    <span
+                      className="rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold"
+                      style={{
+                        borderColor: 'color-mix(in srgb, var(--color-accent) 35%, transparent)',
+                        background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                        color: 'var(--color-accent)',
+                      }}
+                    >
+                      {selectedSubjectCard.subject.code}
+                    </span>
+                  )}
+                  <h2 className="truncate text-base font-bold text-[var(--color-text)]">
+                    {selectedSubjectCard.subject.name}
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${selectedSubjectCard.percent}%`,
+                        background: selectedSubjectCard.percent === 100 && selectedSubjectCard.videoCount > 0 ? '#10b981' : 'var(--color-accent)',
+                      }}
+                    />
+                  </div>
+                  <span className="text-xs font-medium tabular-nums" style={{ color: 'var(--color-muted)' }}>
+                    {selectedSubjectCard.watchedCount}/{selectedSubjectCard.videoCount} watched · {selectedSubjectCard.percent}% · {unitCards.length} Units
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-sm shrink-0 gap-1.5"
+                style={{
+                  background: 'color-mix(in srgb, #8b5cf6 16%, transparent)',
+                  borderColor: 'color-mix(in srgb, #8b5cf6 42%, transparent)',
+                  color: 'var(--color-text)',
+                }}
+                onClick={() => setVideoFactoryOpen(true)}
+                data-testid="generate-subject-videos-btn"
+              >
+                <Sparkles size={13} className="text-purple-400" /> Generate Videos for this Subject
+              </button>
+            </div>
+
+            {unitCards.length === 0 ? (
+              <EmptyState
+                icon={<Layers size={28} />}
+                title="No units defined for this subject"
+                description="Generate unit lecture videos or upload your own video files to get started."
+                action={(
+                  <button type="button" className="btn btn-primary btn-sm gap-1.5" onClick={() => setAddModalOpen(true)}>
+                    <Plus size={14} /> Add Lecture
+                  </button>
+                )}
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3" data-testid="units-card-grid">
+                {unitCards.map(u => {
+                  const hasVideos = u.videoCount > 0;
+                  return (
+                    <button
+                      key={u.key}
+                      type="button"
+                      onClick={() => setSelectedUnitKey(u.key)}
+                      className="group flex flex-col justify-between rounded-xl border p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--color-accent)] hover:shadow-md"
+                      style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                      data-testid={`unit-card-${u.key}`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span
+                            className="rounded-md border px-2 py-0.5 text-[11px] font-bold"
+                            style={{
+                              borderColor: 'color-mix(in srgb, var(--color-accent) 35%, transparent)',
+                              background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                              color: 'var(--color-accent)',
+                            }}
+                          >
+                            {u.unitNumber != null ? `Unit ${u.unitNumber}` : 'General'}
+                          </span>
+
+                          {u.coverageVerdict && (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                                u.coverageVerdict.status === 'sufficient'
+                                  ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                                  : 'border-amber-500/35 bg-amber-500/12 text-amber-300'
+                              }`}
+                            >
+                              {u.coverageVerdict.label}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="line-clamp-2 text-[15px] font-bold leading-snug text-[var(--color-text)]">
+                          {u.title}
+                        </h3>
+
+                        {u.previewTopics.length > 0 ? (
+                          <ul className="space-y-1 pt-0.5">
+                            {u.previewTopics.map((topicTitle, idx) => (
+                              <li
+                                key={idx}
+                                className="flex items-start gap-1.5 text-[11.5px]"
+                                style={{ color: 'var(--color-muted)' }}
+                              >
+                                <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[var(--color-accent)] opacity-75" />
+                                <span className="line-clamp-1">{topicTitle}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-[11.5px]" style={{ color: 'var(--color-faint)' }}>
+                            {hasVideos ? `${u.videoCount} video(s) ready to watch` : 'No syllabus topics listed'}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="mt-4 space-y-2 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>
+                        <div className="flex items-center justify-between text-xs" style={{ color: 'var(--color-muted)' }}>
+                          <span>{u.videoCount} {u.videoCount === 1 ? 'video' : 'videos'}</span>
+                          <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
+                            <span>{u.watchedCount}/{u.videoCount} watched</span>
+                            <ArrowRight size={12} className="text-[var(--color-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent)]" />
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${u.percent}%`,
+                              background: u.percent === 100 && hasVideos ? '#10b981' : 'var(--color-accent)',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : selectedUnitCard ? (
+          /* ================= LEVEL 3: TOPIC VIDEOS VIEW ================= */
+          <div className="mx-auto w-full max-w-7xl space-y-4" data-testid="lectures-level-3">
+            {/* Unit Header & Controls */}
+            <div
+              className="rounded-xl border p-4 space-y-3"
+              style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-[var(--color-text)]">
+                      {selectedUnitCard.unitNumber != null
+                        ? `Unit ${selectedUnitCard.unitNumber} · ${selectedUnitCard.title}`
+                        : selectedUnitCard.title}
+                    </h2>
+                    {selectedUnitCard.coverageVerdict && (
+                      <span
+                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                          selectedUnitCard.coverageVerdict.status === 'sufficient'
+                            ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                            : 'border-amber-500/35 bg-amber-500/12 text-amber-300'
+                        }`}
                       >
+                        {selectedUnitCard.coverageVerdict.label}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--color-muted)' }}>
+                    {selectedUnitCard.watchedCount} / {selectedUnitCard.videoCount} topic videos watched · {selectedUnitCard.percent}%
+                  </p>
+                </div>
+
+                <div className="h-1.5 w-48 max-w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${selectedUnitCard.percent}%`,
+                      background: selectedUnitCard.percent === 100 && selectedUnitCard.videoCount > 0 ? '#10b981' : 'var(--color-accent)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Controls: Search + Status Pills + List/Grid Toggle */}
+              <div className="flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--color-border)' }}>
+                <div className="relative min-w-[180px] flex-1">
+                  <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-faint)]" />
+                  <input
+                    type="text"
+                    className="input w-full pl-8 py-1.5 text-xs"
+                    placeholder="Search topic video…"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    aria-label="Search topic video"
+                    data-testid="level3-search-input"
+                  />
+                </div>
+
+                <div
+                  className="flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5 text-[11px]"
+                  style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                  role="group"
+                  aria-label="Filter by completion status"
+                >
+                  {(['all', 'unwatched', 'watched'] as const).map(st => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusFilter(st)}
+                      className={`rounded-md px-2.5 py-1 capitalize transition-colors ${
+                        statusFilter === st ? 'bg-[var(--color-accent)] text-white font-semibold' : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5"
+                  style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                  role="group"
+                  aria-label="View layout"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    className={`rounded-md p-1 transition-colors ${
+                      viewMode === 'list' ? 'bg-[var(--color-accent)] text-white' : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                    }`}
+                    title="List view"
+                    aria-label="List view"
+                    data-testid="lectures-view-list"
+                  >
+                    <List size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    className={`rounded-md p-1 transition-colors ${
+                      viewMode === 'grid' ? 'bg-[var(--color-accent)] text-white' : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                    }`}
+                    title="Grid view"
+                    aria-label="Grid view"
+                    data-testid="lectures-view-grid"
+                  >
+                    <LayoutGrid size={14} />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Additional Theory Needed Banner (Missing Topics Action Strip) */}
+            {selectedSubjectCard &&
+              selectedUnitCard.coverageVerdict?.status === 'additional_needed' &&
+              selectedUnitCard.coverageVerdict.missingTopics.length > 0 && (
+                <div
+                  className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-xl border p-3.5"
+                  style={{
+                    borderColor: 'color-mix(in srgb, #f59e0b 40%, var(--color-border))',
+                    background: 'color-mix(in srgb, #f59e0b 10%, var(--color-panel))',
+                  }}
+                  data-testid="missing-topics-banner"
+                >
+                  <div className="min-w-0 flex items-start gap-2.5">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-400" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-amber-200">
+                        Video covers{' '}
+                        {selectedUnitCard.coverageVerdict.totalTopics > 0
+                          ? Math.round(
+                              (selectedUnitCard.coverageVerdict.coveredCount /
+                                selectedUnitCard.coverageVerdict.totalTopics) *
+                                100,
+                            )
+                          : 0}
+                        % ({selectedUnitCard.coverageVerdict.coveredCount}/
+                        {selectedUnitCard.coverageVerdict.totalTopics} topics) — Additional Theory Needed
+                      </div>
+                      <div className="mt-0.5 text-xs text-amber-100/80">
+                        Still missing: {selectedUnitCard.coverageVerdict.missingTopics.join(', ')}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-sm gap-1.5"
+                      style={{
+                        borderColor: 'color-mix(in srgb, #f59e0b 45%, transparent)',
+                        background: 'var(--color-panel2)',
+                        color: 'var(--color-text)',
+                      }}
+                      onClick={() =>
+                        void handleReadDetailedNotes(
+                          selectedSubjectCard.subject,
+                          selectedUnitCard,
+                          selectedUnitCard.coverageVerdict!,
+                        )
+                      }
+                      data-testid="read-detailed-notes-btn"
+                    >
+                      <BookOpen size={13} className="text-amber-300" /> Read Detailed Notes
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm gap-1.5"
+                      onClick={() =>
+                        handleAskAiTutor(
+                          selectedSubjectCard.subject,
+                          selectedUnitCard,
+                          selectedUnitCard.coverageVerdict!,
+                        )
+                      }
+                      data-testid="ask-ai-tutor-missing-btn"
+                    >
+                      <MessageSquare size={13} /> Ask AI Tutor
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {/* Topic Videos List / Grid */}
+            {selectedUnitCard.lectures.length === 0 ? (
+              <EmptyState
+                icon={<PlayCircle size={28} />}
+                title="No topic videos in this unit yet"
+                description="Generate tailored unit videos automatically or add local lecture recordings for this chapter."
+                action={(
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-sm gap-1.5"
+                      style={{
+                        background: 'color-mix(in srgb, #8b5cf6 16%, transparent)',
+                        borderColor: 'color-mix(in srgb, #8b5cf6 42%, transparent)',
+                        color: 'var(--color-text)',
+                      }}
+                      onClick={() => setVideoFactoryOpen(true)}
+                    >
+                      <Sparkles size={13} className="text-purple-400" /> Generate Videos
+                    </button>
+                    <button type="button" className="btn btn-primary btn-sm gap-1.5" onClick={() => setAddModalOpen(true)}>
+                      <Plus size={14} /> Add Lecture
+                    </button>
+                  </div>
+                )}
+              />
+            ) : level3FilteredLectures.length === 0 ? (
+              <EmptyState
+                icon={<Search size={24} />}
+                title="No matching topic videos"
+                description="Try clearing your search query or switching the Watched/Unwatched filter."
+                action={(
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setStatusFilter('all');
+                    }}
+                  >
+                    Clear Filters
+                  </button>
+                )}
+              />
+            ) : viewMode === 'list' ? (
+              <div
+                className="overflow-hidden rounded-xl border divide-y"
+                style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                data-testid="topic-videos-list"
+              >
+                {level3FilteredLectures.map((item, idx) => {
+                  const lessonNum = String(idx + 1).padStart(2, '0');
+                  const pct =
+                    item.duration_sec > 0
+                      ? Math.min(100, Math.round((item.last_position_sec / item.duration_sec) * 100))
+                      : 0;
+                  const isWatched = Boolean(item.is_watched);
+                  const isInProgress = !isWatched && item.last_position_sec > 0;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="group flex items-center gap-3.5 px-4 py-3 transition-colors hover:bg-[var(--color-hover)]"
+                      data-testid={`topic-video-row-${item.id}`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setActiveLectureId(item.id)}
+                        disabled={!item.file_exists}
+                        className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors"
+                        style={{
+                          borderColor: isWatched
+                            ? 'color-mix(in srgb, #10b981 35%, transparent)'
+                            : 'var(--color-border)',
+                          background: isWatched
+                            ? 'color-mix(in srgb, #10b981 10%, transparent)'
+                            : 'var(--color-panel2)',
+                          color: isWatched ? '#34d399' : 'var(--color-muted)',
+                        }}
+                        title={item.file_exists ? `Play topic ${lessonNum}` : 'Video file missing at original path'}
+                        aria-label={`Play ${item.title}`}
+                      >
+                        <span className="font-mono text-[11px] font-bold transition-opacity group-hover:opacity-0">
+                          {lessonNum}
+                        </span>
+                        <Play
+                          size={14}
+                          className="absolute fill-current opacity-0 transition-opacity group-hover:opacity-100"
+                          style={{ color: 'var(--color-accent)' }}
+                        />
+                      </button>
+
+                      <div
+                        className="min-w-0 flex-1 cursor-pointer"
+                        onClick={() => {
+                          if (item.file_exists) setActiveLectureId(item.id);
+                        }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13.5px] font-semibold text-[var(--color-text)]">
+                            {item.title}
+                          </span>
+                          {!item.file_exists && (
+                            <span className="shrink-0 rounded border border-red-500/30 bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300">
+                              Missing file
+                            </span>
+                          )}
+                        </div>
+
+                        {(isInProgress || pct > 0) && (
+                          <div className="mt-1.5 flex items-center gap-2.5">
+                            <div className="h-1 w-36 max-w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                              <div
+                                className="h-full rounded-full"
+                                style={{ width: `${pct}%`, background: isWatched ? '#10b981' : 'var(--color-accent)' }}
+                              />
+                            </div>
+                            {isInProgress && (
+                              <span className="text-[10.5px] tabular-nums" style={{ color: 'var(--color-accent)' }}>
+                                Resume {formatDuration(item.last_position_sec)}
+                                {item.duration_sec > 0 ? ` / ${formatDuration(item.duration_sec)}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="w-12 text-right font-mono text-xs tabular-nums" style={{ color: 'var(--color-muted)' }}>
+                          {item.duration_sec > 0 ? formatDuration(item.duration_sec) : '--:--'}
+                        </span>
+
                         <button
                           type="button"
-                          onClick={() => setActiveLectureId(item.id)}
-                          disabled={!item.file_exists}
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors"
-                          style={{
-                            borderColor: 'color-mix(in srgb, var(--color-accent) 40%, transparent)',
-                            background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
-                            color: 'var(--color-accent)',
-                          }}
-                          title={item.file_exists ? 'Play lecture' : 'Video file missing at original path'}
+                          onClick={() => void handleToggleWatched(item)}
+                          className={`btn btn-ghost btn-icon h-7 w-7 rounded-full transition-colors ${
+                            isWatched
+                              ? 'text-emerald-400 hover:bg-emerald-500/15'
+                              : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                          }`}
+                          title={isWatched ? 'Marked as watched (click to undo)' : 'Mark as watched'}
+                          aria-label={isWatched ? 'Marked as watched' : 'Mark as watched'}
                         >
-                          <Play size={15} />
+                          {isWatched ? <CheckCircle2 size={16} /> : <Circle size={16} />}
                         </button>
 
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteLecture(item)}
+                          className="btn btn-ghost btn-icon h-7 w-7 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 text-[var(--color-muted)] hover:text-red-400"
+                          title="Remove from Lectures list (keeps original file on disk)"
+                          aria-label="Remove lecture"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="topic-videos-grid">
+                {level3FilteredLectures.map((item, idx) => {
+                  const lessonNum = String(idx + 1).padStart(2, '0');
+                  const pct =
+                    item.duration_sec > 0
+                      ? Math.min(100, Math.round((item.last_position_sec / item.duration_sec) * 100))
+                      : 0;
+                  const isWatched = Boolean(item.is_watched);
+                  const isInProgress = !isWatched && item.last_position_sec > 0;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="group flex flex-col overflow-hidden rounded-xl border transition-colors hover:border-[var(--color-accent)]"
+                      style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                      data-testid={`topic-video-card-${item.id}`}
+                    >
+                      <button
+                        type="button"
+                        disabled={!item.file_exists}
+                        onClick={() => setActiveLectureId(item.id)}
+                        className="relative aspect-video w-full overflow-hidden bg-slate-950/90 text-left"
+                        title={item.file_exists ? `Play ${item.title}` : 'Video file missing at original path'}
+                      >
+                        <div
+                          className="absolute inset-0 opacity-60"
+                          style={{
+                            background: 'radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--color-accent) 22%, transparent), transparent 65%)',
+                          }}
+                        />
+                        <span className="absolute left-2.5 top-2.5 rounded-md border border-white/10 bg-black/60 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white/90">
+                          {lessonNum}
+                        </span>
+
+                        <div className="absolute inset-0 flex items-center justify-center">
+                          <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/50 text-white shadow-lg transition-all group-hover:scale-110 group-hover:bg-[var(--color-accent)]">
+                            <Play size={17} className="ml-0.5 fill-current" />
+                          </span>
+                        </div>
+
+                        <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10.5px] text-white">
+                          {item.duration_sec > 0 ? formatDuration(item.duration_sec) : '--:--'}
+                        </span>
+
+                        {pct > 0 && (
+                          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
+                            <div
+                              className="h-full"
+                              style={{ width: `${pct}%`, background: isWatched ? '#10b981' : 'var(--color-accent)' }}
+                            />
+                          </div>
+                        )}
+                      </button>
+
+                      <div className="flex items-center justify-between gap-2 px-3.5 py-3">
                         <div
                           className="min-w-0 flex-1 cursor-pointer"
                           onClick={() => {
                             if (item.file_exists) setActiveLectureId(item.id);
                           }}
                         >
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-semibold text-[var(--color-text)]">
-                              {item.title}
-                            </span>
-                            <span className="rounded px-1.5 py-0.5 text-[10px] border border-[var(--color-border)] text-[var(--color-muted)]">
-                              {item.chapter_name}
-                            </span>
-                            {!item.file_exists && (
-                              <span className="rounded px-1.5 py-0.5 text-[10px] bg-red-500/15 text-red-300 border border-red-500/30">
-                                Missing file
-                              </span>
-                            )}
+                          <div className="truncate text-[13px] font-semibold text-[var(--color-text)]" title={item.title}>
+                            {item.title}
                           </div>
-
-                          <div className="mt-1 flex items-center gap-3 text-[11px]" style={{ color: 'var(--color-muted)' }}>
-                            <span>
-                              {item.last_position_sec > 0 && item.duration_sec > 0
-                                ? `Resume ${formatDuration(item.last_position_sec)} / ${formatDuration(item.duration_sec)}`
-                                : item.duration_sec > 0
-                                  ? formatDuration(item.duration_sec)
-                                  : 'Ready to watch'}
+                          {isInProgress && (
+                            <span className="mt-0.5 inline-block text-[10.5px] tabular-nums" style={{ color: 'var(--color-accent)' }}>
+                              Resume {formatDuration(item.last_position_sec)}
+                              {item.duration_sec > 0 ? ` / ${formatDuration(item.duration_sec)}` : ''}
                             </span>
-                            {pct > 0 && (
-                              <div className="h-1.5 w-28 overflow-hidden rounded-full bg-white/10">
-                                <div
-                                  className="h-full rounded-full"
-                                  style={{ width: `${pct}%`, background: item.is_watched ? '#10b981' : 'var(--color-accent)' }}
-                                />
-                              </div>
-                            )}
-                          </div>
+                          )}
+                          {!item.file_exists && (
+                            <span className="mt-0.5 inline-block text-[10px] text-red-400">Missing file</span>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
                             onClick={() => void handleToggleWatched(item)}
-                            className={`btn btn-xs gap-1 ${item.is_watched ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10' : 'btn-ghost'}`}
-                            title={item.is_watched ? 'Marked as watched' : 'Mark as watched'}
+                            className={`btn btn-ghost btn-icon h-7 w-7 rounded-full ${
+                              isWatched ? 'text-emerald-400' : 'text-[var(--color-muted)] hover:text-[var(--color-text)]'
+                            }`}
+                            title={isWatched ? 'Marked as watched' : 'Mark as watched'}
+                            aria-label={isWatched ? 'Marked as watched' : 'Mark as watched'}
                           >
-                            {item.is_watched ? <CheckCircle2 size={13} /> : <Circle size={13} />}
-                            <span>{item.is_watched ? 'Watched' : 'Mark Watched'}</span>
+                            {isWatched ? <CheckCircle2 size={15} /> : <Circle size={15} />}
                           </button>
-
                           <button
                             type="button"
                             onClick={() => void handleDeleteLecture(item)}
-                            className="btn btn-ghost btn-icon h-7 w-7 text-[var(--color-muted)] hover:text-red-400"
-                            title="Remove from Lectures list (keeps original file on disk)"
+                            className="btn btn-ghost btn-icon h-7 w-7 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 text-[var(--color-muted)] hover:text-red-400"
+                            title="Remove from Lectures list"
                             aria-label="Remove lecture"
                           >
                             <Trash2 size={13} />
                           </button>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
+        ) : null}
       </div>
 
       <AddLectureModal
@@ -448,6 +1394,19 @@ export function LecturesPage() {
             toast(`Added ${addedRows.length} lectures`, 'success');
           }
         }}
+      />
+
+      <VideoFactoryDrawer
+        open={videoFactoryOpen}
+        onClose={() => setVideoFactoryOpen(false)}
+        mode={trackMode}
+        subjects={filteredSubjects}
+        initialSubjectId={typeof selectedSubjectKey === 'number' ? selectedSubjectKey : 'all'}
+        onPlayLecture={(id) => {
+          void loadData();
+          setActiveLectureId(id);
+        }}
+        onLecturesChanged={() => void loadData()}
       />
     </div>
   );
@@ -1049,7 +2008,7 @@ function AddLectureModal({
                 <span>· {analysisProgress?.percent ?? 0}%</span>
               </span>
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--color-panel3)]">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{

@@ -1,9 +1,9 @@
 import React from 'react';
 import {
-  Plus, Play, Trash2, Award, Target,
+  Plus, Play, Trash2, Award,
   ChevronRight, ChevronLeft, Settings,
   CheckCircle, XCircle, HelpCircle, AlertCircle,
-  FileText, Timer, Star, Zap, Sparkles, Calculator,
+  FileText, Timer, Star, Sparkles, Calculator,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -11,7 +11,7 @@ import {
   ConfirmDialog, EmptyState, ErrorState,
   Loading, Modal, SectionHeader, Stat, Tabs,
 } from '../components/ui';
-import { clock, dateLabel, pct, seconds } from '../lib/format';
+import { dateLabel, pct, seconds } from '../lib/format';
 import type { ExamConfig, ExamQuestion, ExamResponse, ExamResult, ExamSessionSummary } from '../../../shared/types';
 import { evaluateToNumber } from '../../../shared/mathExpr';
 import { RtuExamEngine } from '../components/RtuExamEngine';
@@ -240,7 +240,6 @@ function parseOptions(json: string | null): string[] {
 
 export function ExamPage() {
   const toast = useApp(s => s.toast);
-  const openTopic = useApp(s => s.openTopic);
   const activeExamMode = useApp(s => s.activeExamMode);
   const pyqVersion = useApp(s => s.pyqVersion);
 

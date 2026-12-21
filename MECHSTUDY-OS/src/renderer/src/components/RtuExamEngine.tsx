@@ -4,15 +4,15 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
-  FileText, Sparkles, CheckCircle2, Award, Calendar, BookOpen, Loader2,
-  ChevronDown, ChevronRight, Eye, EyeOff, Printer, Download, ArrowRight,
-  GraduationCap, AlertCircle, Check, Image as ImageIcon, Clock, Timer,
+  FileText, Sparkles, Award, Calendar, BookOpen, Loader2,
+  Eye, EyeOff, Printer, ArrowRight,
+  GraduationCap, Check, Clock,
   UploadCloud, Play, Pause, AlertTriangle, BookMarked
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatMathMarkdown } from '../lib/markdown';
 import { useApp } from '../store';
-import { Loading, EmptyState, SectionHeader, Modal } from './ui';
+import { Loading, Modal } from './ui';
 import type { ExamPaperRecord, RtuEvaluationResult } from '../../../shared/types';
 
 function formatExamTime(secs: number): string {
@@ -29,7 +29,8 @@ export function RtuExamEngine() {
   const toast = useApp(s => s.toast);
   const setPage = useApp(s => s.setPage);
 
-  const [subjects, setSubjects] = useState<Array<{ id: number; name: string; code: string }>>([]);
+  const [subjects, setSubjects] = useState<Array<{ id: number; name: string; code: string; semester: number | null; is_practical: boolean }>>([]);
+  const [semesterFilter, setSemesterFilter] = useState<number | 'all'>('all');
   const [selectedSubjectId, setSelectedSubjectId] = useState<number | null>(null);
   const [selectedUnits, setSelectedUnits] = useState<number[]>([1, 2, 3, 4, 5]);
   const [subMode, setSubMode] = useState<'END_SEM' | 'MT1' | 'MT2'>('END_SEM');
@@ -82,12 +83,29 @@ export function RtuExamEngine() {
 
   useEffect(() => {
     let alive = true;
-    api.syllabus.subjects('RTU')
-      .then(subs => {
+    Promise.all([
+      api.syllabus.subjects('RTU'),
+      api.gamification.getProfile().catch(() => null),
+    ])
+      .then(([subs, prof]) => {
         if (!alive) return;
-        const valid = subs.map(s => ({ id: s.id, name: s.name, code: s.code || '' }));
+        const valid = subs
+          .filter(s => !s.is_practical)
+          .map(s => ({
+            id: s.id,
+            name: s.name,
+            code: s.code || '',
+            semester: s.semester ?? null,
+            is_practical: Boolean(s.is_practical),
+          }));
         setSubjects(valid);
-        if (valid.length > 0) setSelectedSubjectId(valid[0].id);
+        const prefSem = prof?.current_semester && valid.some(s => s.semester === prof.current_semester)
+          ? prof.current_semester
+          : 'all';
+        setSemesterFilter(prefSem);
+        const scoped = prefSem === 'all' ? valid : valid.filter(s => s.semester === prefSem);
+        if (scoped.length > 0) setSelectedSubjectId(scoped[0].id);
+        else if (valid.length > 0) setSelectedSubjectId(valid[0].id);
       })
       .catch(() => {})
       .finally(() => { if (alive) setLoadingSubjects(false); });
@@ -96,13 +114,26 @@ export function RtuExamEngine() {
     return () => { alive = false; };
   }, [refreshSavedPapers]);
 
+  const availableSemesters = React.useMemo(() => {
+    const sems = new Set<number>();
+    for (const s of subjects) {
+      if (s.semester != null) sems.add(s.semester);
+    }
+    return Array.from(sems).sort((a, b) => a - b);
+  }, [subjects]);
+
+  const visibleSubjects = React.useMemo(() => {
+    if (semesterFilter === 'all') return subjects;
+    return subjects.filter(s => s.semester === semesterFilter);
+  }, [subjects, semesterFilter]);
+
   const openSavedPaper = (rec: ExamPaperRecord) => {
     try {
       const parsed = JSON.parse(rec.questions_json);
       setActivePaperRecord(rec);
       setActivePaper(parsed);
       setEvaluationResult(null);
-      const dur = (rec.duration_minutes || 90) * 60;
+      const dur = (rec.duration_minutes || (rec.exam_type === 'RTU_END_SEM' ? 180 : 60)) * 60;
       setSecondsRemaining(dur);
       setTotalDurationSeconds(dur);
       setTimerActive(false);
@@ -272,21 +303,43 @@ export function RtuExamEngine() {
           </button>
         </div>
 
-        {/* Controls: Subject & Units */}
+        {/* Controls: Semester, Subject & Units */}
         <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t" style={{ borderColor: 'var(--color-border)' }}>
-          <div>
-            <label className="block text-xs font-semibold text-[var(--color-muted)] mb-1.5">
-              Select RTU Subject:
-            </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-semibold text-[var(--color-muted)]">
+                Select RTU Subject:
+              </label>
+              {availableSemesters.length > 1 && (
+                <select
+                  value={semesterFilter}
+                  onChange={e => {
+                    const val = e.target.value === 'all' ? 'all' : Number(e.target.value);
+                    setSemesterFilter(val);
+                    const nextList = val === 'all' ? subjects : subjects.filter(s => s.semester === val);
+                    if (nextList.length > 0 && !nextList.some(s => s.id === selectedSubjectId)) {
+                      setSelectedSubjectId(nextList[0].id);
+                    }
+                  }}
+                  className="rounded-lg border px-2 py-1 text-[11px]"
+                  style={{ background: 'var(--color-bg)', borderColor: 'var(--color-border)', color: 'var(--color-text)' }}
+                >
+                  <option value="all">All Semesters</option>
+                  {availableSemesters.map(sem => (
+                    <option key={sem} value={sem}>Semester {sem}</option>
+                  ))}
+                </select>
+              )}
+            </div>
             <select
               value={selectedSubjectId || ''}
               onChange={e => setSelectedSubjectId(Number(e.target.value))}
               className="w-full rounded-xl border px-3 py-2 text-xs font-medium"
               style={{ background: 'var(--color-bg)', borderColor: 'var(--color-border)', color: 'var(--color-text)' }}
             >
-              {subjects.map(s => (
+              {visibleSubjects.map(s => (
                 <option key={s.id} value={s.id}>
-                  {s.code ? `[${s.code}] ` : ''}{s.name}
+                  {s.semester ? `[Sem ${s.semester}] ` : ''}{s.code ? `[${s.code}] ` : ''}{s.name}
                 </option>
               ))}
             </select>
@@ -439,8 +492,7 @@ export function RtuExamEngine() {
                 onClick={() => {
                   setTimerActive(false);
                   setTimerPaused(false);
-                  const dur = subMode === 'END_SEM' ? 180 * 60 : 60 * 60;
-                  setSecondsRemaining(dur);
+                  setSecondsRemaining(totalDurationSeconds || (subMode === 'END_SEM' ? 180 * 60 : 60 * 60));
                 }}
               >
                 Reset

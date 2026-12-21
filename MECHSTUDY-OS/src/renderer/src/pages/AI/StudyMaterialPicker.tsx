@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, X, Check, FileText, BookOpen, AlertCircle, CheckCircle2, Loader2, Sparkles, Filter } from 'lucide-react';
+import { Search, X, Check, BookOpen, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { bytes } from '../../lib/format';
 import type { DocumentRow, DocumentProcessingProgress } from '../../../../shared/types';

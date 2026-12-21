@@ -1,4 +1,4 @@
-import { all, get, run } from '../../db';
+import { all, run } from '../../db';
 import type { AiMemory } from '../../../shared/types';
 
 export function getMemories(category?: string): AiMemory[] {

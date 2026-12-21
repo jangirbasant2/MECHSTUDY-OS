@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Home, Library, BookOpen, GraduationCap, CalendarDays, FileText, StickyNote,
+  Home, Library, BookOpen, GraduationCap, CalendarDays, StickyNote,
   Repeat2, CircleHelp, Search, BarChart3, FolderInput, Settings, ChevronLeft,
   ChevronRight, Star, Sparkles, Bot, Award, Sigma, Shield, LogIn, LogOut, PlayCircle,
 } from 'lucide-react';

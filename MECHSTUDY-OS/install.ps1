@@ -40,7 +40,7 @@ Write-Host @"
   | |  | | |__| |___|  _  |___) || | | |_| | |_| || |   | |_| |___) |
   |_|  |_|_____\____|_| |_|____/ |_|  \___/|____/ |_|    \___/|____/ 
                                                                        
-  RTU + GATE Mechanical Engineering Study Workspace & Local AI Brain
+  RTU + GATE Mechanical Engineering Study Workspace & Gemini AI Study Brain
 ==============================================================================
 "@ -ForegroundColor Cyan
 
@@ -78,7 +78,7 @@ try {
 # Resolve Download URL
 $downloadUrl = $null
 $checksumUrl = $null
-$assetName = "MECHSTUDY-OS-Setup-1.0.0.exe"
+$assetName = "MECHSTUDY-OS-Setup-2.0.0.exe"
 
 if ($releaseData -and $releaseData.assets) {
     $installerAsset = $releaseData.assets | Where-Object { $_.name -like "*Setup*.exe" } | Select-Object -First 1
@@ -94,9 +94,9 @@ if ($releaseData -and $releaseData.assets) {
 
 if (-not $downloadUrl) {
     # Direct fallback download URL
-    $tag = if ($releaseData -and $releaseData.tag_name) { $releaseData.tag_name } else { "v1.0.0" }
-    $downloadUrl = "https://github.com/$Repo/releases/download/$tag/MECHSTUDY-OS-Setup-1.0.0.exe"
-    $checksumUrl = "https://github.com/$Repo/releases/download/$tag/MECHSTUDY-OS-Setup-1.0.0.exe.sha256"
+    $tag = if ($releaseData -and $releaseData.tag_name) { $releaseData.tag_name } else { "v2.0.0" }
+    $downloadUrl = "https://github.com/$Repo/releases/download/$tag/MECHSTUDY-OS-Setup-2.0.0.exe"
+    $checksumUrl = "https://github.com/$Repo/releases/download/$tag/MECHSTUDY-OS-Setup-2.0.0.exe.sha256"
 }
 
 $tempDir = [System.IO.Path]::GetTempPath()

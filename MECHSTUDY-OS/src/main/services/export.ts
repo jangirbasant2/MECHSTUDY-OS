@@ -406,9 +406,11 @@ export async function exportRtuPaperToPdf(paperData: any, savePath: string): Pro
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
 
   const title = paperData.title || 'RTU Examination Paper';
-  const totalMarks = paperData.totalMarks || 100;
-  const duration = paperData.durationMinutes || 180;
-  const hours = Math.round(duration / 60 * 10) / 10;
+  const totalMarks = Number(paperData.totalMarks) || 100;
+  const duration = Number(paperData.durationMinutes) || (totalMarks <= 40 ? 60 : 180);
+  const hoursValue = Math.round((duration / 60) * 10) / 10;
+  const hoursLabel = hoursValue === 1 ? '1 Hour' : `${hoursValue} Hours`;
+  const isMidTerm = duration <= 90 || totalMarks <= 40;
   const sections = paperData.sections || [];
 
   let page = doc.addPage([595.28, 841.89]); // A4
@@ -444,7 +446,7 @@ export async function exportRtuPaperToPdf(paperData: any, savePath: string): Pro
   y -= 16;
 
   // Time & Marks line
-  const timeText = `Time: ${hours} Hours`;
+  const timeText = `Time: ${hoursLabel} (${duration} Minutes)`;
   const marksText = `Maximum Marks: ${totalMarks}`;
   page.drawText(timeText, { x: margin, y, size: 9.5, font: fontRegular, color: rgb(0.2, 0.2, 0.2) });
   page.drawText(marksText, {
@@ -465,10 +467,12 @@ export async function exportRtuPaperToPdf(paperData: any, savePath: string): Pro
   });
   y -= 14;
 
-  // University instructions
+  // University instructions matching MT-1/MT-2 vs End-Sem
   const instructions = [
     'Instructions to Candidates:',
-    '1. Attempt all questions from Part A. In Part B, attempt any 4 questions out of 6. In Part C, attempt any 2 questions out of 3.',
+    isMidTerm
+      ? '1. Attempt all questions from Part A (2 Marks each). In Part B, attempt any 2 questions out of 3 (4 Marks each). In Part C, attempt both questions (7 Marks each).'
+      : '1. Attempt all questions from Part A (2 Marks each). In Part B, attempt any 5 questions out of 7 (8 Marks each). In Part C, attempt any 2 questions (15 Marks each).',
     '2. Assume missing data suitably, if any, and state the same clearly.',
     '3. Draw neat sketches and free-body diagrams wherever applicable.',
   ];
@@ -523,16 +527,20 @@ export async function exportRtuPaperToPdf(paperData: any, savePath: string): Pro
       const qText = sanitize(q.text || '');
       const wrapped = wrapLines(qText, fontRegular, 9.5, textWidth);
 
-      for (let i = 0; i < wrapped.length; i++) {
-        if (i > 0) ensureSpace(14);
-        page.drawText(wrapped[i], {
-          x: margin + numWidth,
-          y,
-          size: 9.5,
-          font: fontRegular,
-          color: rgb(0.2, 0.2, 0.2),
-        });
+      if (wrapped.length === 0) {
         y -= 13;
+      } else {
+        for (let i = 0; i < wrapped.length; i++) {
+          if (i > 0) ensureSpace(14);
+          page.drawText(wrapped[i], {
+            x: margin + numWidth,
+            y,
+            size: 9.5,
+            font: fontRegular,
+            color: rgb(0.2, 0.2, 0.2),
+          });
+          y -= 13;
+        }
       }
       y -= 6;
     }

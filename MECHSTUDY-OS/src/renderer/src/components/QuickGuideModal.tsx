@@ -1,4 +1,3 @@
-import React from 'react';
 import { BookOpen, Bot, GraduationCap, Award, X, ArrowRight } from 'lucide-react';
 import { useApp } from '../store';
 

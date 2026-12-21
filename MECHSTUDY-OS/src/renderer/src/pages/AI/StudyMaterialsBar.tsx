@@ -1,5 +1,4 @@
-import React from 'react';
-import { BookOpen, FileText, Plus, X, ExternalLink, Loader2, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
+import { BookOpen, FileText, Plus, X, ExternalLink, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import type { AttachedDocumentSummary, DocumentProcessingProgress } from '../../../../shared/types';
 
 interface StudyMaterialsBarProps {

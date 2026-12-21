@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Calculator, X, Minus, Move, RotateCcw } from 'lucide-react';
+import { Calculator, X, Minus } from 'lucide-react';
 import { useApp } from '../store';
 
 function factorial(n: number): number {

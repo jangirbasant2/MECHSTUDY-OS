@@ -1,4 +1,4 @@
-import { all, get, run, tx } from '../db';
+import { all, get, run } from '../db';
 import type { DocumentSyllabusLink } from '../../shared/types';
 
 export interface MatchCandidate {
@@ -34,11 +34,6 @@ function extractUnitNumber(text: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
-function extractSemesterNumber(text: string): number | null {
-  const m = text.match(/(?:sem(?:ester)?)[-_ ]*([1-8])\b/i);
-  return m ? parseInt(m[1], 10) : null;
-}
-
 /**
  * Automatically analyze document filename, folder hierarchy, and extracted page text
  * to link it to the corresponding RTU or GATE syllabus subject, unit, and topic.
@@ -56,7 +51,6 @@ export async function matchDocumentToSyllabus(documentId: number): Promise<Docum
 
   const pathStr = `${doc.rel_path || ''} ${doc.filename}`;
   const unitNum = extractUnitNumber(pathStr);
-  const semNum = extractSemesterNumber(pathStr);
   const pathTerms = extractSearchTerms(pathStr);
 
   // Read first 2 pages of extracted text if available
@@ -266,9 +260,6 @@ export function manualLinkDocument(
     : null;
   const unit = link.unitId
     ? get<{ number: number; title: string }>('SELECT number, title FROM units WHERE id = ?', link.unitId)
-    : null;
-  const topic = link.topicId
-    ? get<{ title: string }>('SELECT title FROM topics WHERE id = ?', link.topicId)
     : null;
 
   const chapterTitle = link.chapter || (unit ? `Unit ${unit.number}: ${unit.title}` : null);

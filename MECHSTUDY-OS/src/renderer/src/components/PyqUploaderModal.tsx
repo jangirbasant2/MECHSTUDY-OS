@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  Upload, FileText, CheckCircle2, AlertCircle, Loader2, Sparkles,
-  Award, ArrowRight, FolderOpen, Sliders, RefreshCw, Eye
+  Upload, CheckCircle2, AlertCircle, Loader2, Sparkles,
+  Award, FolderOpen, Eye
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';

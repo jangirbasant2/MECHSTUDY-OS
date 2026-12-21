@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  CheckCircle2, XCircle, Award, Loader2, Sparkles, BookOpen, AlertCircle, ArrowRight,
+  CheckCircle2, XCircle, Loader2, Sparkles, BookOpen, AlertCircle, ArrowRight,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';

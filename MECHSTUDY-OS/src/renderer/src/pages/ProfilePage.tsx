@@ -2,11 +2,11 @@ import React from 'react';
 import {
   Award, Zap, Flame, Sparkles, GraduationCap, Star, CheckCircle2,
   Lock, RefreshCw, Trophy, FileText, Target, ShieldCheck,
-  Share2, Copy, Check, Edit3, UserCheck, Shield
+  Share2, Check, Edit3
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
-import { SectionHeader, Stat, ProgressBar, Loading, EmptyState } from '../components/ui';
+import { SectionHeader, Loading, EmptyState } from '../components/ui';
 import type { UserProfile, UserTrophy } from '../../../shared/types';
 
 const TROPHY_CATALOG = [

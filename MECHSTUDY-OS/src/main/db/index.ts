@@ -44,6 +44,8 @@ export function getDb(): DatabaseSync {
 
 export function initDb(): { path: string; version: number } {
   const file = dbPath();
+  const dir = dirname(file);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
@@ -93,8 +95,11 @@ export function initDb(): { path: string; version: number } {
 }
 
 export function closeDb(): void {
-  try { db?.close(); } catch { /* ignore */ }
-  db = null;
+  if (db) {
+    try { db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
+    try { db.close(); } catch { /* ignore */ }
+    db = null;
+  }
 }
 
 /* ---------- query helpers ---------- */

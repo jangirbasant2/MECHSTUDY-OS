@@ -46,8 +46,6 @@ const AREA_NAME_HINTS: Record<string, string[]> = {
   '3ME4-06': ['engineering materials'],
 };
 
-interface Row { id: number; code: string; name: string; title?: string; subject_id?: number }
-
 export function buildMappings(): { inserted: number; skipped: number } {
   const existing = all<{ c: number }>('SELECT COUNT(*) c FROM topic_mappings')[0].c;
   if (existing > 0) return { inserted: 0, skipped: existing };

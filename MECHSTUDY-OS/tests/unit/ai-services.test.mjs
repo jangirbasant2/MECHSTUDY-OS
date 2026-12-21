@@ -36,7 +36,7 @@ test('AI conversations and messages support cascading deletion', () => {
   for (const m of MIGRATIONS) db.exec(m.sql);
 
   // Insert conversation
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
 
   // Insert messages
@@ -60,7 +60,7 @@ test('AI conversation attached documents support cascade delete', () => {
 
   // Insert document and conversation
   db.prepare("INSERT INTO documents (id, path, filename) VALUES (1, 'C:/study/doc1.pdf', 'doc1.pdf')").run();
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
 
   // Attach document
@@ -104,7 +104,7 @@ test('AI tool execution logs audit trail in ai_tool_logs', () => {
   db.exec('PRAGMA foreign_keys = ON;');
   for (const m of MIGRATIONS) db.exec(m.sql);
 
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Audit Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Audit Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
 
   db.prepare(`
@@ -216,7 +216,7 @@ test('setConversationDocuments atomically synchronizes attached documents', () =
   db.prepare("INSERT INTO documents (id, path, filename) VALUES (2, 'C:/study/doc2.pdf', 'doc2.pdf')").run();
   db.prepare("INSERT INTO documents (id, path, filename) VALUES (3, 'C:/study/doc3.pdf', 'doc3.pdf')").run();
 
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Attachment Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Attachment Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
 
   // Initial attach doc 1 and 2
@@ -244,7 +244,7 @@ test('Study plan creation links target document id and page range to study tasks
   for (const m of MIGRATIONS) db.exec(m.sql);
 
   db.prepare("INSERT INTO documents (id, path, filename, page_count) VALUES (10, 'C:/study/thermo.pdf', 'thermo.pdf', 150)").run();
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Plan Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Plan Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
   db.prepare("INSERT INTO ai_conversation_documents (conversation_id, document_id) VALUES (?, 10)").run(convId);
 
@@ -290,7 +290,7 @@ test('Temporary screenshots count down with each user message and expire after 5
   db.exec('PRAGMA foreign_keys = ON;');
   for (const m of MIGRATIONS) db.exec(m.sql);
 
-  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'qwen3:4b')").run();
+  const cRes = db.prepare("INSERT INTO ai_conversations (title, model) VALUES ('Test Conv', 'gemini-2.5-flash')").run();
   const convId = Number(cRes.lastInsertRowid);
 
   // Insert temporary screenshot with 5 messages remaining

@@ -46,7 +46,10 @@ jobs:
 
       - name: Run TypeScript Type Check
         working-directory: ./MECHSTUDY-OS
-        run: npm run typecheck
+        run: |
+          npm run typecheck
+          npx tsc --noEmit --noUnusedLocals -p tsconfig.node.json
+          npx tsc --noEmit --noUnusedLocals -p tsconfig.web.json
 
       - name: Run Unit Tests
         working-directory: ./MECHSTUDY-OS
@@ -55,6 +58,10 @@ jobs:
       - name: Run Integration Tests
         working-directory: ./MECHSTUDY-OS
         run: npm run test:integration
+
+      - name: Secret Hygiene Scan
+        working-directory: ./MECHSTUDY-OS
+        run: npm run security:scan-secrets
 
       - name: Package Windows Installer & Portable Exe
         working-directory: ./MECHSTUDY-OS
@@ -121,7 +128,10 @@ jobs:
 
       - name: Run TypeScript Type Check
         working-directory: ./MECHSTUDY-OS
-        run: npm run typecheck
+        run: |
+          npm run typecheck
+          npx tsc --noEmit --noUnusedLocals -p tsconfig.node.json
+          npx tsc --noEmit --noUnusedLocals -p tsconfig.web.json
 
       - name: Run Unit Tests
         working-directory: ./MECHSTUDY-OS
@@ -130,6 +140,10 @@ jobs:
       - name: Run Integration Tests
         working-directory: ./MECHSTUDY-OS
         run: npm run test:integration
+
+      - name: Secret Hygiene Scan
+        working-directory: ./MECHSTUDY-OS
+        run: npm run security:scan-secrets
 
       - name: Package Linux AppImage & deb
         working-directory: ./MECHSTUDY-OS

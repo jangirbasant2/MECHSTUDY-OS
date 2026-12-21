@@ -1,13 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import {
-  Calculator, Sparkles, RefreshCw, CheckCircle2, AlertTriangle, ArrowRight,
-  Eye, EyeOff, Info, Check, HelpCircle
+  Calculator, Sparkles, RefreshCw, CheckCircle2, AlertTriangle,
+  Eye, EyeOff
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import type { FormulaItem } from '../data/formulasData';
 import type { FormulaPracticeNumerical } from '../../../shared/types';
-import katex from 'katex';
 
 interface FormulaSandboxProps {
   formula: FormulaItem;
@@ -20,7 +19,7 @@ export function FormulaSandbox({ formula }: FormulaSandboxProps) {
   const [tempUnit, setTempUnit] = useState<'K' | 'C'>('C');
   const [stressUnit, setStressUnit] = useState<'MPa' | 'kPa'>('MPa');
   const [lengthUnit, setLengthUnit] = useState<'m' | 'mm'>('mm');
-  const [speedUnit, setSpeedUnit] = useState<'rpm' | 'rad/s'>('rpm');
+  const [speedUnit] = useState<'rpm' | 'rad/s'>('rpm');
 
   // Dynamic variable inputs
   const [inputs, setInputs] = useState<Record<string, number>>(() => {

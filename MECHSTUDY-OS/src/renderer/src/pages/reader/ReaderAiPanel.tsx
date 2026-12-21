@@ -4,17 +4,16 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
-  Sparkles, Send, Square, RotateCcw, Trash2, Camera, X, Lightbulb,
-  FileText, Brain, HelpCircle, AlertTriangle, Scan, Check, Copy, ArrowRight,
+  Sparkles, Send, Square, Trash2, Camera, X, Lightbulb,
+  FileText, Brain, Scan,
   BookOpen, ExternalLink,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useApp } from '../../store';
-import { Badge, Spinner } from '../../components/ui';
+import { Spinner } from '../../components/ui';
 import { VoiceInputButton } from '../../components/VoiceInputButton';
 import type {
   AiMessage,
-  AiModelInfo,
   TemporaryScreenshotRecord,
 } from '../../../../shared/types';
 
@@ -44,8 +43,7 @@ export function ReaderAiPanel({
   const [input, setInput] = React.useState('');
   const [streaming, setStreaming] = React.useState(false);
   const [streamDelta, setStreamDelta] = React.useState('');
-  const [activeModel, setActiveModel] = React.useState('qwen3:4b');
-  const [models, setModels] = React.useState<AiModelInfo[]>([]);
+  const [activeModel, setActiveModel] = React.useState('gemini-2.5-flash');
   const [ocrRunning, setOcrRunning] = React.useState(false);
   const [tempScreenshots, setTempScreenshots] = React.useState<TemporaryScreenshotRecord[]>([]);
 
@@ -136,14 +134,12 @@ export function ReaderAiPanel({
     let alive = true;
     async function initConversation() {
       try {
-        const [settings, allConvs, mdlList] = await Promise.all([
+        const [settings, allConvs] = await Promise.all([
           api.ai.settings(),
           api.ai.conversations('chat'),
-          api.ai.listModels().catch(() => []),
         ]);
         if (!alive) return;
         setActiveModel(settings.selectedModel);
-        setModels(mdlList);
 
         // Find existing reader conversation for this document, or create one
         const titleTarget = `Reader Tutor: ${docFilename}`;

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Sparkles, CheckCircle2, AlertCircle, Loader2, Award, ArrowRight, BookOpen } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Sparkles, CheckCircle2, AlertCircle, Loader2, BookOpen } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import { Modal } from './ui';

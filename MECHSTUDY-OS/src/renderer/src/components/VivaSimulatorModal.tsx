@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
-  Mic, Award, Sparkles, CheckCircle2, AlertCircle, BookOpen, ChevronRight,
-  RotateCcw, ShieldCheck, Flame, UserCheck, MessageSquare, ArrowRight, Loader2,
-  X
+  Mic, Award, Sparkles, CheckCircle2, BookOpen,
+  RotateCcw, UserCheck, ArrowRight, Loader2
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';

@@ -1,7 +1,7 @@
 import React from 'react';
 import {
-  Plus, Check, X, Trash2, CircleHelp, BookOpen, AlertTriangle, Target, Pencil,
-  ChevronRight, Lightbulb, RotateCcw, Filter, Award, Upload, Mic,
+  Plus, Check, X, Trash2, CircleHelp, BookOpen, AlertTriangle, Pencil,
+  ChevronRight, Lightbulb, RotateCcw, Award, Upload, Mic,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -83,8 +83,9 @@ export function PracticePage() {
           subjectId: subjectFilter === '' ? undefined : Number(subjectFilter),
           type: typeFilter || undefined,
           q: q.trim() || undefined,
+          examType: examTrack,
         }),
-        api.mistakes.list(),
+        api.mistakes.list({ examType: examTrack }),
         api.practice.stats(),
         api.syllabus.subjects(examTrack),
         api.syllabus.tree(examTrack),

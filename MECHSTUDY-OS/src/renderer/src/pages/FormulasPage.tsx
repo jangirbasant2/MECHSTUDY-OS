@@ -1,16 +1,14 @@
 import React from 'react';
 import {
-  Sigma, Search, Copy, Check, Sparkles, BookOpen, ExternalLink,
-  Filter, Award, Lightbulb, Info, ArrowRight, Calculator, FileText, Loader2, Printer,
+  Sigma, Search, Copy, Check, Sparkles,
+  Award, Info, ArrowRight, Calculator, FileText, Loader2, Printer,
 } from 'lucide-react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import {
-  FORMULA_SUBJECTS,
   IIT_FORMULA_SUBJECTS,
-  MECHANICAL_FORMULAS,
   GATE_FORMULAS,
   GATE_FORMULA_SUBJECTS,
   RTU_SEMESTER_CONFIG,

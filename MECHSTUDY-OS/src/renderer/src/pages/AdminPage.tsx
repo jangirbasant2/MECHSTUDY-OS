@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   Shield, Users, CreditCard, Key, TrendingUp, Sparkles, Search, RefreshCw,
-  CheckCircle2, XCircle, Copy, Check, Award, AlertTriangle, UserCheck, UserX, Lock
+  CheckCircle2, Copy, Check, Award, AlertTriangle, Lock
 } from 'lucide-react';
 import { useApp } from '../store';
 import { api } from '../lib/api';

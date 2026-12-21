@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -95,6 +96,45 @@ export async function renderPageToPng(
     throw new Error('OCR renderer returned no image data');
   }
   return result;
+}
+
+/**
+ * Render up to `maxPages` pages of an arbitrary local PDF file (e.g. a student's
+ * uploaded handwritten answer PDF) to PNG data URLs via the hidden OCR renderer.
+ */
+export async function renderPdfFileToPngDataUrls(
+  filePath: string,
+  maxPages = 6,
+  scale = 1.6,
+): Promise<string[]> {
+  const bytes = await readFile(filePath);
+  const dataUri = `data:application/pdf;base64,${bytes.toString('base64')}`;
+  const w = await ensureWindow();
+  const out: string[] = [];
+
+  for (let p = 1; p <= maxPages; p++) {
+    try {
+      const script = `
+        (async () => {
+          if (typeof window.__ocrRender !== 'function') return null;
+          return await window.__ocrRender(${JSON.stringify(dataUri)}, ${p}, ${scale});
+        })()
+      `;
+      const result = await Promise.race([
+        w.webContents.executeJavaScript(script, true),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Answer PDF page render timed out')), 30000)),
+      ]);
+      if (typeof result === 'string' && result.startsWith('data:image/png')) {
+        out.push(result);
+      } else {
+        break;
+      }
+    } catch {
+      // Stop once we pass last page
+      break;
+    }
+  }
+  return out;
 }
 
 export function destroyOcrWindow(): void {

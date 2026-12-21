@@ -161,6 +161,22 @@ function synthesizeToolResponse(results: AiToolResult[]): string {
       parts.push(text);
     } else if (r.name === 'delete_task') {
       parts.push(data.confirmationRequired ? `⚠️ ${data.message}` : `🗑️ ${data.message}`);
+    } else if (r.name === 'generate_subject_lecture_videos') {
+      const videoRows = (data.videos || [])
+        .map((v: any) => `| ${v.order} | Unit ${v.unitNumber ?? '-'} | **${v.videoTitle}** | ${(v.topics || []).slice(0, 3).join(', ')} |`)
+        .join('\n');
+      let text = `### 🎬 Auto-Lecture Video Factory Queue Created!\n\n`;
+      text += `**Subject:** ${data.subjectName} (${data.mode})  \n`;
+      text += `**NotebookLM Workspace:** \`${data.notebookName}\`  \n`;
+      text += `**Selected Source PDFs:** ${(data.sourceDocuments || []).map((d: any) => `\`${d.filename}\` (${d.noteType})`).join(', ') || 'Syllabus-only plan (attach detailed PDF in Library if needed)'}  \n`;
+      text += `**Prepared Upload Chunks:** ${data.chunkCount} PDF chunk(s) (original PDFs untouched)  \n`;
+      text += `**Granular Video Plan:** **${data.totalVideos} focused video(s)** (100% syllabus topics covered)  \n\n`;
+      if (videoRows) {
+        text += `| # | Unit | Video Lesson | Syllabus Topics Covered |\n|---|---|---|---|\n${videoRows}\n\n`;
+      }
+      text += `Every video is queued for **Explainer** format with a **Custom Visual Style** prompt (animated whiteboard, live derivations, zero static PPT slides), a **step-by-step worked numerical example**, and **1 closing PYQ challenge**.\n\n`;
+      text += `👉 Open the **Lectures** page and click **Video Factory** to monitor progress, sign into NotebookLM once, resume/pause, or use Manual Assist. If NotebookLM hits its video limit, remaining items auto-resume after **5 hours** while MECHSTUDY OS is open.`;
+      parts.push(text);
     } else if (data.message) {
       parts.push(data.message);
     }
@@ -279,6 +295,19 @@ function detectRecalculateStatsIntent(text: string): { isRecalc: boolean } {
   const lower = text.toLowerCase();
   const recalcKeywords = /(recalculate|refresh|update|check)\s+(my\s+)?(study\s+)?(stats|statistics|hours|progress)/i;
   return { isRecalc: recalcKeywords.test(lower) };
+}
+
+function detectLectureVideoFactoryIntent(text: string): { isVideoFactory: boolean; subject?: string; mode?: 'RTU' | 'GATE' } {
+  const lower = text.toLowerCase();
+  const triggerRe = /\b(?:make|create|generate|build|prepare|produce)\s+(?:the\s+)?(?:lecture\s+)?videos?\s+(?:for|of|on)\b|\bnotebooklm\s+videos?\b|\bvideo\s+factory\b/i;
+  if (!triggerRe.test(lower)) return { isVideoFactory: false };
+
+  const parsedIntent = parseLibraryQueryIntent(text);
+  const subject = parsedIntent.subjectKey
+    ? SUBJECT_ALIAS_MAP[parsedIntent.subjectKey].displayName
+    : text.replace(/.*?\b(?:for|of|on)\b\s+/i, '').trim();
+  const mode: 'RTU' | 'GATE' = /\bgate\b/i.test(lower) ? 'GATE' : 'RTU';
+  return { isVideoFactory: Boolean(subject), subject, mode };
 }
 
 function noteTypeBadge(noteType: LibraryNoteType): string {
@@ -435,7 +464,7 @@ export async function processUserMessage(
   }
 
   // 1. Save user message to database
-  const userMsg = addMessage({
+  addMessage({
     conversationId: req.conversationId,
     role: 'user',
     content: req.content,
@@ -647,7 +676,7 @@ When recommending PDFs, notes, books, or page numbers:
 
       assistantContent += response.content;
 
-      // Check if Ollama made tool calls
+      // Check if Gemini made tool calls
       const activeCalls = response.toolCalls || loopToolCalls;
       if (activeCalls && activeCalls.length > 0) {
         for (const tc of activeCalls) {
@@ -786,6 +815,30 @@ When recommending PDFs, notes, books, or page numbers:
       executedToolCalls.push({ id: 'fallback-start', name: toolName, arguments: toolArgs });
       executedToolResults.push({
         toolCallId: 'fallback-start',
+        name: toolName,
+        result: execResult.result,
+        error: execResult.error,
+      });
+    }
+
+    const videoFactoryIntent = detectLectureVideoFactoryIntent(req.content);
+    if (videoFactoryIntent.isVideoFactory && videoFactoryIntent.subject && executedToolCalls.length === 0) {
+      const toolName = 'generate_subject_lecture_videos';
+      const toolArgs = {
+        subjectName: videoFactoryIntent.subject,
+        mode: videoFactoryIntent.mode || 'RTU',
+        autoStart: false,
+      };
+      onStream({
+        conversationId: req.conversationId,
+        messageId: 0,
+        delta: `\n*[Planning Auto-Lecture Video Factory queue for ${videoFactoryIntent.subject}...]*\n`,
+        done: false,
+      });
+      const execResult = await toolRegistry.executeTool(toolName, toolArgs, req.conversationId);
+      executedToolCalls.push({ id: 'fallback-video-factory', name: toolName, arguments: toolArgs });
+      executedToolResults.push({
+        toolCallId: 'fallback-video-factory',
         name: toolName,
         result: execResult.result,
         error: execResult.error,

@@ -3,13 +3,20 @@ import { all, get, run } from '../db';
 /* ---------------- questions ---------------- */
 
 export function listQuestions(filter?: {
-  subjectId?: number; topicId?: number; type?: string; q?: string; limit?: number;
+  subjectId?: number; topicId?: number; type?: string; q?: string; examType?: string; limit?: number;
 }) {
-  const where: string[] = [];
+  const where: string[] = [
+    "(s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))",
+    "(s.name IS NULL OR s.name NOT LIKE '%Technical Communication%')",
+  ];
   const params: unknown[] = [];
   if (filter?.subjectId) { where.push('q.subject_id = ?'); params.push(filter.subjectId); }
   if (filter?.topicId) { where.push('q.topic_id = ?'); params.push(filter.topicId); }
   if (filter?.type) { where.push('q.type = ?'); params.push(filter.type); }
+  if (filter?.examType) {
+    where.push('(UPPER(COALESCE(q.exam, sv.exam_type, ?)) = UPPER(?))');
+    params.push(filter.examType, filter.examType);
+  }
   if (filter?.q) { where.push('q.text LIKE ?'); params.push(`%${filter.q}%`); }
 
   return all<any>(`
@@ -18,6 +25,7 @@ export function listQuestions(filter?: {
       (SELECT COUNT(*) FROM question_attempts a WHERE a.question_id = q.id AND a.is_correct = 1) AS correct
     FROM questions q
     LEFT JOIN subjects s ON s.id = q.subject_id
+    LEFT JOIN syllabus_versions sv ON sv.id = s.version_id
     LEFT JOIN topics t ON t.id = q.topic_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY q.id DESC LIMIT ?`, ...params, filter?.limit ?? 500);
@@ -115,17 +123,25 @@ export const ERROR_CATEGORIES = [
   'misread_question', 'time_management', 'guessing',
 ] as const;
 
-export function listMistakes(filter?: { reviewStatus?: string; topicId?: number }) {
-  const where: string[] = [];
+export function listMistakes(filter?: { reviewStatus?: string; topicId?: number; examType?: string }) {
+  const where: string[] = [
+    "(s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))",
+    "(COALESCE(m.subject_name, s.name, '') NOT LIKE '%Technical Communication%')",
+  ];
   const params: unknown[] = [];
   if (filter?.reviewStatus) { where.push('m.review_status = ?'); params.push(filter.reviewStatus); }
   if (filter?.topicId) { where.push('m.topic_id = ?'); params.push(filter.topicId); }
+  if (filter?.examType) {
+    where.push("UPPER(COALESCE(m.exam_type, sv.exam_type, 'RTU')) = UPPER(?)");
+    params.push(filter.examType);
+  }
   return all<any>(`
-    SELECT m.*, t.title AS topic_title, s.name AS subject_name, q.text AS question_ref
+    SELECT m.*, t.title AS topic_title, COALESCE(m.subject_name, s.name) AS subject_name, q.text AS question_ref
     FROM mistakes m
     LEFT JOIN topics t ON t.id = m.topic_id
     LEFT JOIN units u ON u.id = t.unit_id
     LEFT JOIN subjects s ON s.id = u.subject_id
+    LEFT JOIN syllabus_versions sv ON sv.id = s.version_id
     LEFT JOIN questions q ON q.id = m.question_id
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY CASE m.review_status WHEN 'open' THEN 0 WHEN 'reviewing' THEN 1 ELSE 2 END,

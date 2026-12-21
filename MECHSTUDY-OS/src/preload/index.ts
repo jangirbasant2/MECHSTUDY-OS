@@ -243,6 +243,7 @@ const api: MechStudyApi = {
     updateGate: (id: number, patch: any) => invoke('pyq:updateGate', { id, patch }),
     deleteGate: (id: number) => invoke('pyq:deleteGate', { id }),
     recordGateMistakes: (attemptId: number, mistakes: any[]) => invoke('pyq:recordGateMistakes', { attemptId, mistakes }),
+    submitGateAttempt: (payload) => invoke('pyq:submitGateAttempt', payload),
     getGateMistakes: (subjectName?: string, section?: string, reviewed?: number) =>
       invoke('pyq:getGateMistakes', { subjectName, section, reviewed }),
     updateGateMistake: (id: number, reviewed: number, notes?: string) =>
@@ -276,7 +277,6 @@ const api: MechStudyApi = {
   ai: {
     status: () => invoke('ai:status'),
     testKey: (apiKey: string, model?: string) => invoke('ai:testKey', { apiKey, model }),
-    startOllama: () => invoke('ai:startOllama'),
     listModels: () => invoke('ai:listModels'),
     conversations: (mode) => invoke('ai:conversations', { mode }),
     createConversation: (title, model, mode) => invoke('ai:createConversation', { title, model, mode }),
@@ -347,6 +347,7 @@ const api: MechStudyApi = {
     delete: (id: number) => invoke('lectures:delete', { id }),
     analyzeVideo: (filePath: string) => invoke('lectures:analyzeVideo', { filePath }),
     onAnalyzeProgress: (cb: (progress: any) => void) => subscribe('lectures:analyzeProgress', cb),
+    onUpdated: (cb: (info: any) => void) => subscribe('lectures:updated', cb),
     setDnd: (active: boolean) => invoke('lectures:setDnd', { active }),
     getDnd: () => invoke('lectures:getDnd'),
   },
@@ -417,6 +418,25 @@ const api: MechStudyApi = {
     generateLicenseKeys: (count?: number, note?: string) => invoke('admin:generateLicenseKeys', { count, note }),
     listLicenseKeys: () => invoke('admin:listLicenseKeys'),
     revokeLicense: (userId: number) => invoke('admin:revokeLicense', { userId }),
+  },
+  videoFactory: {
+    getSettings: () => invoke('videoFactory:getSettings'),
+    updateSettings: (patch) => invoke('videoFactory:updateSettings', { patch }),
+    checkAuth: () => invoke('videoFactory:checkAuth'),
+    openLoginWindow: () => invoke('videoFactory:openLoginWindow'),
+    createPlan: (input) => invoke('videoFactory:createPlan', input),
+    startOrResume: (jobId: number, opts) => invoke('videoFactory:startOrResume', { jobId, ...(opts ?? {}) }),
+    pause: (jobId: number) => invoke('videoFactory:pause', { jobId }),
+    deleteJob: (jobId: number) => invoke('videoFactory:deleteJob', { jobId }),
+    listJobs: (filter) => invoke('videoFactory:listJobs', filter ?? {}),
+    getJob: (jobId: number) => invoke('videoFactory:getJob', { jobId }),
+    getRoadmap: (subjectId: number, mode) => invoke('videoFactory:getRoadmap', { subjectId, mode }),
+    manualAttachVideo: (itemId: number, filePath?: string) => invoke('videoFactory:manualAttachVideo', { itemId, filePath }),
+    openChunksFolder: (jobId: number) => invoke('videoFactory:openChunksFolder', { jobId }),
+    openDownloadsFolder: () => invoke('videoFactory:openDownloadsFolder'),
+    syncDownloadsFolder: () => invoke('videoFactory:syncDownloadsFolder'),
+    syncReadyVideos: (opts) => invoke('videoFactory:syncReadyVideos', opts ?? {}),
+    onProgress: (cb) => subscribe('videoFactory:progress', cb),
   },
 };
 

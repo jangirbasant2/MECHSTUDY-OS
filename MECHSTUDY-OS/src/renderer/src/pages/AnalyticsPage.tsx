@@ -4,12 +4,12 @@ import {
 } from 'recharts';
 import {
   TrendingUp, Flame, Clock, Target, BookOpen, AlertTriangle, GraduationCap,
-  CalendarDays, CheckCircle2, BarChart3, RefreshCw, Award, Sparkles, Sliders, Check,
+  CheckCircle2, BarChart3, RefreshCw, Award, Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import {
-  EmptyState, ErrorState, Loading, ProgressBar, SectionHeader, Spinner, Stat,
+  EmptyState, ErrorState, Loading, ProgressBar, SectionHeader, Stat,
 } from '../components/ui';
 import { hours, pct, seconds, statusColor, statusLabel } from '../lib/format';
 import type { AnalyticsSummary } from '../../../shared/types';
@@ -47,7 +47,6 @@ function shortDay(iso: string): string {
 }
 
 export function AnalyticsPage() {
-  const toast = useApp(s => s.toast);
   const setPage = useApp(s => s.setPage);
 
   const [summary, setSummary] = React.useState<AnalyticsSummary | null>(null);

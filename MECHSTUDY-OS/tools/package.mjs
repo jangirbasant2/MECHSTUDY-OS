@@ -40,6 +40,11 @@ function installerFiles(dir = releaseDir) {
   );
 }
 
+if (!run('node', ['tools/copy-pdfjs-assets.mjs'], 'copy pdfjs assets')) {
+  console.error('\nFailed preparing pdf.js assets.');
+  process.exit(1);
+}
+
 if (!run('npx', ['electron-vite', 'build'], 'electron-vite build')) {
   console.error('\nBuild failed. Fix the errors above and re-run.');
   process.exit(1);

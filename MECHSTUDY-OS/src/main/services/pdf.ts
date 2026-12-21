@@ -28,8 +28,6 @@ function pdfjs(): Promise<any> {
 const STANDARD_FONT_DATA_URL =
   join(__dirname, '..', 'renderer', 'pdfjs', 'standard_fonts').replace(/\\/g, '/') + '/';
 
-const WATERMARK = /(gat\s*e?\s*notes|www\.|gatenotes|for more visit|made\s*easy)/i;
-
 export function stripNoise(text: string): string {
   return text
     .split('\n')

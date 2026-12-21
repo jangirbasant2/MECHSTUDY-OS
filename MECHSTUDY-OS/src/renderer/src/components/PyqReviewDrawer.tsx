@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { X, Edit3, Trash2, Check, RefreshCw, AlertCircle, FileText, CheckCircle2 } from 'lucide-react';
 import type { RtuPyq, GatePyq } from '../../../shared/types';
 

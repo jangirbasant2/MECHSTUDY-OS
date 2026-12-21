@@ -4,26 +4,23 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
-  Bot, Send, Square, Sparkles, GraduationCap, CalendarDays, Brain, Settings,
-  Plus, Trash2, Pin, PinOff, Copy, Check, ChevronDown, ChevronRight,
-  RefreshCw, BookOpen, AlertCircle, CheckCircle2, Search, ExternalLink,
-  Cpu, Clock, Wrench, ShieldAlert, Play,
+  Bot, Send, Square, Sparkles, GraduationCap, CalendarDays, Brain,
+  Plus, Trash2, Copy, Check,
+  BookOpen, Search, ExternalLink,
+  Cpu, Wrench,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useApp } from '../../store';
-import { Badge, EmptyState, Loading, SectionHeader, Stat, Tabs } from '../../components/ui';
+import { EmptyState, SectionHeader, Tabs } from '../../components/ui';
 import { StudyMaterialsBar } from './StudyMaterialsBar';
 import { StudyMaterialPicker } from './StudyMaterialPicker';
 import { OcrProgressModal } from './OcrProgressModal';
 import { VoiceInputButton } from '../../components/VoiceInputButton';
 import type {
-  AttachedDocumentSummary,
   DocumentProcessingProgress,
   AiEngineStatus,
-  AiModelInfo,
   AiConversationSummary,
   AiConversationDetail,
-  AiMessage,
   AiCitation,
   AiSettings,
   AiMemory,
@@ -33,6 +30,7 @@ type AITab = 'chat' | 'tutor' | 'planner' | 'memory' | 'settings';
 type TutorLevel = 'beginner' | 'university' | 'gate' | 'advanced';
 
 const SUGGESTED_PROMPTS = [
+  'Make videos for MOS',
   'Make a study planner for thermodynamics for today as I want to complete entropy',
   'Start my thermodynamics study session',
   'Explain the second law of thermodynamics using my notes',
@@ -51,10 +49,11 @@ export function AIPage() {
   const toast = useApp(s => s.toast);
   const openDocument = useApp(s => s.openDocument);
   const setPage = useApp(s => s.setPage);
+  const pendingAiPrompt = useApp(s => s.pendingAiPrompt);
+  const clearPendingAiPrompt = useApp(s => s.clearPendingAiPrompt);
 
   const [tab, setTab] = React.useState<AITab>('chat');
   const [engineStatus, setEngineStatus] = React.useState<AiEngineStatus | null>(null);
-  const [models, setModels] = React.useState<AiModelInfo[]>([]);
   const [settings, setSettings] = React.useState<AiSettings | null>(null);
 
   // Conversations
@@ -81,7 +80,6 @@ export function AIPage() {
 
   // Schedule preview
   const [todaySchedule, setTodaySchedule] = React.useState<any>(null);
-  const [startingOllama, setStartingOllama] = React.useState(false);
   const [inlineKey, setInlineKey] = React.useState('');
 
   // Study Materials & OCR state
@@ -222,23 +220,6 @@ export function AIPage() {
     }
   };
 
-  const handleStartOllama = async () => {
-    setStartingOllama(true);
-    try {
-      const res = await api.ai.startOllama();
-      if (res.started) {
-        toast('Ollama server successfully launched in background!', 'success');
-        await refreshEngine();
-      } else {
-        toast(res.error || res.message, 'error');
-      }
-    } catch (e) {
-      toast((e as Error).message, 'error');
-    } finally {
-      setStartingOllama(false);
-    }
-  };
-
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
@@ -248,13 +229,11 @@ export function AIPage() {
   // 1. Initial Load & Engine Check
   const refreshEngine = React.useCallback(async () => {
     try {
-      const [st, mList, sett] = await Promise.all([
+      const [st, sett] = await Promise.all([
         api.ai.status(),
-        api.ai.listModels(),
         api.ai.settings(),
       ]);
       setEngineStatus(st);
-      setModels(mList);
       setSettings(sett);
     } catch (e) {
       console.error('Failed to load AI engine status:', e);
@@ -307,6 +286,13 @@ export function AIPage() {
     void loadMemories();
     void loadSchedule();
   }, [refreshEngine, loadConversations, loadMemories, loadSchedule]);
+
+  React.useEffect(() => {
+    if (!pendingAiPrompt) return;
+    setTab('chat');
+    setInputMessage(pendingAiPrompt);
+    clearPendingAiPrompt();
+  }, [pendingAiPrompt, clearPendingAiPrompt]);
 
   // Subscribe to document extraction / OCR progress
   React.useEffect(() => {
@@ -669,7 +655,7 @@ export function AIPage() {
                     <Cpu size={13} /> Model:
                   </span>
                   <span className="font-semibold text-xs text-[var(--color-text)]">
-                    {settings?.selectedModel || 'qwen3:4b'}
+                    {settings?.selectedModel || 'gemini-2.5-flash'}
                   </span>
                 </div>
               </div>
@@ -844,7 +830,15 @@ export function AIPage() {
                           {/* Assistant Message Actions */}
                           {m.role === 'assistant' && (
                             <div className="mt-2 flex items-center justify-between gap-2 border-t pt-1.5" style={{ borderColor: 'var(--color-border)' }}>
-                              {(m.content.includes('Planner') || m.content.includes('Study Plan') || m.content.includes('Session')) ? (
+                              {m.content.includes('Video Factory') || m.content.includes('How to Study') ? (
+                                <button
+                                  onClick={() => setPage('lectures')}
+                                  className="btn btn-sm btn-primary text-[10.5px] gap-1 py-0.5 px-2"
+                                  title="Open Lectures & Video Factory"
+                                >
+                                  <Sparkles size={11} /> Open Video Factory &amp; Roadmap
+                                </button>
+                              ) : (m.content.includes('Planner') || m.content.includes('Study Plan') || m.content.includes('Session')) ? (
                                 <button
                                   onClick={() => setPage('planner')}
                                   className="btn btn-sm btn-primary text-[10.5px] gap-1 py-0.5 px-2"
@@ -1072,7 +1066,7 @@ export function AIPage() {
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             <SectionHeader
               title="AI Brain Settings"
-              description="Configure local Ollama connection, model inference hyperparameters, and academic schedule constraints."
+              description="Configure Google AI Studio Gemini preferences, model inference hyperparameters, and academic schedule constraints."
               action={
                 <button className="btn btn-primary" onClick={handleSaveSettings}>
                   Save All Settings

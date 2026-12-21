@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   BookOpen, FileText, Star, Search, FolderInput, RefreshCw, Link2, Trash2,
-  MoreVertical, AlertTriangle, ScanText, HardDrive, X, Check, FolderSearch,
+  MoreVertical, AlertTriangle, ScanText, HardDrive, Check, FolderSearch,
   Sparkles, Bookmark, Lock,
 } from 'lucide-react';
 import { api } from '../lib/api';

@@ -2,9 +2,9 @@
 
 > **The Offline-First Academic Workspace & AI Study Brain for GATE Mechanical & IIT JEE Advanced**
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/jangirbasant2/MECHSTUDY-OS/releases)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/jangirbasant2/MECHSTUDY-OS/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6.svg)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64-0078D6.svg)]()
 [![Electron](https://img.shields.io/badge/Electron-45.0.0-47848F.svg)]()
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg)]()
 [![SQLite](https://img.shields.io/badge/SQLite-FTS5-003B57.svg)]()
@@ -18,15 +18,13 @@ It pairs an interactive PDF reader with real visual sticky notes, an offline SQL
 
 ## ⚡ Key Highlights
 
-- **🔄 Instant Global GATE ⟷ IIT Mode Switch:** A persistent top-center header switch that dynamically swaps theme accents, active syllabus trees (GATE Mechanical vs. IIT JEE PCM), formula vaults, PYQ questions, and exam simulator presets.
-- **🔒 100% Offline Core & Private:** All notes, highlights, bookmarks, exams, and study data are stored strictly on your machine in local SQLite with FTS5 search. Original PDFs are never modified.
-- **📚 Scanned Handwritten PDF OCR & FTS5 Search:** Built-in background engine detects scanned image pages, extracts text and LaTeX formulas using the Google AI Studio API, and indexes them into SQLite FTS5 for instant search across handwritten notes.
-- **🤖 Next-Gen Google AI Studio Brain (`@google/genai`):** Contextual AI study tutor powered by Gemini (`gemini-4-hydrogen`, `gemini-3.5-flash-lite`, `gemini-4-carbon`). No complex local GPU or Ollama configuration needed—simply input your free API key in the top header.
-- **⏱️ Dual Exam Simulation Engine:** 
-  - **GATE ME Mode:** 65 Qs / 180 min / 100 marks, MCQ (-1/3, -2/3), MSQ & NAT (0 negative), with built-in official Virtual Scientific Calculator.
-  - **IIT Mode:** Authentic IIT JEE Advanced marking schemes (Single Correct, Multi-Correct with partial marking, Integer/Numerical, Matrix Match) with virtual calculator strictly prohibited.
-- **🎯 Verified Curriculum Mapping:** Complete RTU Kota III-Semester Mechanical curriculum and IIT JEE Advanced syllabus cross-mapped with topic coverage tracking.
-- **🔁 Spaced Repetition & Mistake Book:** Automatic revision alerts based on forgetting curves and a dedicated mistake book for tracking conceptual slips, formula errors, and calculation slips.
+- **🔄 Strict RTU ⟷ GATE Isolation:** Dedicated RTU (Semesters 1–8 B.Tech Mechanical) and GATE ME tracks with isolated mastery, formulas, exams, lectures, and analytics. Technical Communication (`3ME1-02`/`4ME1-02`) is strictly excluded everywhere.
+- **🎬 Auto-Lecture Video Factory (Gemini + NotebookLM Chrome CDP):** Smart library source selector (preferring detailed notes), non-destructive `pdf-lib` chunk splitting, granular 100% syllabus topic planning with dual **Topic + Custom Visual Style** prompts (live visual movement, worked numerical examples, closing PYQ), hover-to-reveal Studio download sweep into `Downloads\video`, automatic Lectures import, **Active Queue vs. History** tabs (default last-5 auto-prune), centralized **Settings → Video Factory** (`Explainer` / `Short` / `Cinematic`), and exact NotebookLM reset-time auto-resume.
+- **📚 3-Level Drill-Down Lectures UI:** Navigate `Subjects → Units → Topic Videos` with interactive breadcrumbs, unit completion bars, syllabus coverage badges (`Sufficient` / `Additional Theory Needed`), and Focus/DND video playback (`mechstudy://video/:id`).
+- **🔒 Zero-Modification Offline PDF Core & FTS5 Search:** All notes, highlights, sticky notes, bookmarks, and exams live in local SQLite (`node:sqlite` + FTS5). Original PDFs remain untouched on disk.
+- **🤖 Direct Google AI Studio Brain (`@google/genai` `v1beta`):** Contextual AI Tutor (`gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-3.8-flash`), voice input transcription, scanned PDF OCR, and structured OS tool execution.
+- **⏱️ Hardened RTU & GATE Exam Engine:** Full RTU End-Sem (`180 min / 100 Marks`), MT-1 (`60 min / 30 Marks`), MT-2 (`60 min / 30 Marks`), and GATE CBT (`65 Qs / 180 min`) modes with deterministic local PYQ fallback, `pdf-lib` exam PDF export, scanned answer evaluation, and Mistake Book sync.
+- **🔁 Spaced Repetition & Mistake Book:** Active recall flashcards, forgetting-curve revision scheduling, and categorized mistake tracking.
 
 ---
 
@@ -83,11 +81,11 @@ irm https://raw.githubusercontent.com/jangirbasant2/MECHSTUDY-OS/main/install.ps
 ### Option 2: Direct Windows Installer
 
 1. Go to the [**Latest GitHub Releases**](https://github.com/jangirbasant2/MECHSTUDY-OS/releases).
-2. Download **`MECHSTUDY-OS-Setup-1.0.0.exe`**.
+2. Download **`MECHSTUDY-OS-Setup-2.0.0.exe`**.
 3. Double-click the downloaded executable and follow the setup wizard.
 4. Launch **MECHSTUDY OS** from your Desktop or Start Menu.
 
-*(A standalone portable version, `MECHSTUDY-OS-Portable-1.0.0.exe`, is also available for running directly from USB without installation).*
+*(A standalone portable executable, `MECHSTUDY-OS-Portable-2.0.0.exe`, and Linux `.AppImage` / `.deb` packages are also attached to each GitHub Release.)*
 
 ---
 
@@ -110,7 +108,7 @@ MECHSTUDY OS works 100% offline for reading, formulas, syllabus tracking, and ex
 1. **Get an API Key:** Create a free API key at [Google AI Studio](https://aistudio.google.com/).
 2. **Open the AI Menu:** Click the **Google AI Studio** button in the top-right header of MECHSTUDY OS.
 3. **Paste & Connect:** Paste your API key and click **Save & Connect**.
-4. **Choose Model:** Select from `gemini-4-hydrogen`, `gemini-3.5-flash-lite`, or `gemini-4-carbon`.
+4. **Choose Model:** Select from `gemini-2.5-flash`, `gemini-2.5-flash-lite`, or `gemini-3.8-flash`.
 5. **Auto-OCR:** Enable the *Auto-OCR on PDF Import* switch if you want scanned handwritten notes indexed automatically.
 
 ---

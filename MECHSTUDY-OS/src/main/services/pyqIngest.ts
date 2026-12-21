@@ -4,6 +4,8 @@ import { basename } from 'node:path';
 import { getDb } from '../db';
 import { openPdf, closePdf, pageCount, pageTextRaw } from './pdf';
 import { extractPyqsWithGemini, generateRtuPaperWithGemini, evaluateRtuAnswersWithGemini } from './ai/gemini';
+import { formatReadableGeminiError } from './ai/geminiHelpers';
+import { buildOfflineRtuPaperFallback } from './rtuPaperFallback';
 import { awardXp, unlockTrophy } from './gamification';
 import { exportRtuPaperToPdf } from './export';
 import type {
@@ -414,7 +416,13 @@ export function deleteGatePyq(id: number): boolean {
 
 /* ---------------- GATE Mistake Notebook Helpers ---------------- */
 
-export function recordGateMistakes(attemptId: number, mistakes: any[]): number {
+export function recordGateMistakes(attemptId: number | null | undefined, mistakes: any[]): number {
+  const validAttempt =
+    attemptId && Number(attemptId) > 0
+      ? getDb().prepare('SELECT id FROM exam_attempts WHERE id = ?').get(Number(attemptId))
+      : null;
+  const resolvedAttemptId = validAttempt ? Number(attemptId) : null;
+
   const insert = getDb().prepare(`
     INSERT INTO gate_mistakes (
       attempt_id, question_id, subject_name, section, question_text,
@@ -426,10 +434,10 @@ export function recordGateMistakes(attemptId: number, mistakes: any[]): number {
   let count = 0;
   for (const m of mistakes) {
     insert.run(
-      attemptId,
+      resolvedAttemptId,
       m.question_id || null,
       m.subject_name || 'Mechanical Engineering',
-      m.section || 'ME',
+      m.section || 'Mechanical Engineering',
       m.question_text,
       m.options_json || null,
       m.correct_answer || null,
@@ -442,6 +450,69 @@ export function recordGateMistakes(attemptId: number, mistakes: any[]): number {
     count++;
   }
   return count;
+}
+
+export function submitGateAttempt(payload: {
+  attemptId?: number;
+  examType?: 'GATE_MAIN' | 'GATE_MOCK';
+  timeSpentSeconds: number;
+  score: number;
+  maxScore: number;
+  responsesJson?: string;
+  isTerminated?: boolean;
+  mistakes?: any[];
+}): { attemptId: number; mistakesRecorded: number } {
+  const db = getDb();
+  let finalAttemptId = payload.attemptId ? Number(payload.attemptId) : 0;
+
+  if (finalAttemptId > 0) {
+    const existing = db.prepare('SELECT id FROM exam_attempts WHERE id = ?').get(finalAttemptId);
+    if (existing) {
+      db.prepare(`
+        UPDATE exam_attempts
+        SET submitted_at = datetime('now'),
+            time_spent_seconds = ?,
+            score = ?,
+            max_score = ?,
+            responses_json = ?,
+            is_terminated = ?
+        WHERE id = ?
+      `).run(
+        Math.max(0, Math.round(payload.timeSpentSeconds || 0)),
+        Number(payload.score ?? 0),
+        Number(payload.maxScore ?? 100),
+        payload.responsesJson || null,
+        payload.isTerminated ? 1 : 0,
+        finalAttemptId
+      );
+    } else {
+      finalAttemptId = 0;
+    }
+  }
+
+  if (finalAttemptId <= 0) {
+    const inserted = db.prepare(`
+      INSERT INTO exam_attempts (
+        paper_id, exam_type, started_at, submitted_at, time_spent_seconds,
+        score, max_score, responses_json, is_terminated, created_at
+      ) VALUES (NULL, ?, datetime('now'), datetime('now'), ?, ?, ?, ?, ?, datetime('now'))
+    `).run(
+      payload.examType || 'GATE_MOCK',
+      Math.max(0, Math.round(payload.timeSpentSeconds || 0)),
+      Number(payload.score ?? 0),
+      Number(payload.maxScore ?? 100),
+      payload.responsesJson || null,
+      payload.isTerminated ? 1 : 0
+    );
+    finalAttemptId = Number(inserted.lastInsertRowid);
+  }
+
+  const mistakesRecorded =
+    Array.isArray(payload.mistakes) && payload.mistakes.length > 0
+      ? recordGateMistakes(finalAttemptId, payload.mistakes)
+      : 0;
+
+  return { attemptId: finalAttemptId, mistakesRecorded };
 }
 
 export function getGateMistakes(subjectName?: string, section?: string, reviewed?: number): GateMistakeRecord[] {
@@ -514,13 +585,13 @@ export async function evaluateRtuAnswers(
 
   const effectiveAnswers = studentAnswers ? [...studentAnswers] : [];
 
-  // If student uploaded an answer PDF, extract its text content to include in evaluation
+  // If student uploaded an answer PDF, extract text layer first; fall back to PNG vision if scanned
   if (pdfPath) {
+    let extractedPages: string[] = [];
     try {
       const doc = await openPdf(pdfPath);
       try {
         const count = pageCount(doc);
-        const extractedPages: string[] = [];
         for (let p = 1; p <= Math.min(count, 15); p++) {
           const txt = await pageTextRaw(doc, p);
           if (txt && txt.trim()) {
@@ -539,14 +610,40 @@ export async function evaluateRtuAnswers(
     } catch (e: any) {
       console.warn('[pyqIngest] Failed to extract text from answer PDF:', e);
     }
+
+    if (extractedPages.length === 0) {
+      try {
+        const { renderPdfFileToPngDataUrls } = await import('./ocrRender');
+        const rendered = await renderPdfFileToPngDataUrls(pdfPath, 6, 1.5);
+        rendered.forEach((dataUrl, idx) => {
+          effectiveAnswers.push({
+            questionNumber: `Scanned Answer Page ${idx + 1}`,
+            imageBase64: dataUrl,
+          });
+        });
+      } catch (renderErr: any) {
+        console.warn('[pyqIngest] Failed to render scanned answer PDF pages:', renderErr?.message || renderErr);
+      }
+    }
   }
 
-  const result = await evaluateRtuAnswersWithGemini(
+  const rawResult = await evaluateRtuAnswersWithGemini(
     subjectName,
     paperRow.title,
     questions,
     effectiveAnswers
   );
+
+  const normalizedEvaluations = Array.isArray(rawResult?.evaluations) ? rawResult.evaluations : [];
+  const computedMax = questions.reduce((sum, q) => sum + (Number(q.marks) || 0), 0) || 100;
+  const result: RtuEvaluationResult = {
+    totalScore: Number(rawResult?.totalScore ?? 0),
+    maxScore: Number(rawResult?.maxScore ?? computedMax),
+    overallGrade: String(rawResult?.overallGrade || 'C'),
+    keyStrengths: Array.isArray(rawResult?.keyStrengths) ? rawResult.keyStrengths : [],
+    improvementAreas: Array.isArray(rawResult?.improvementAreas) ? rawResult.improvementAreas : [],
+    evaluations: normalizedEvaluations,
+  };
 
   // Store in rtu_evaluations table
   try {
@@ -555,11 +652,11 @@ export async function evaluateRtuAnswers(
       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
     `).run(
       paperId,
-      JSON.stringify(effectiveAnswers),
+      JSON.stringify(effectiveAnswers.map(a => ({ questionNumber: a.questionNumber, answerText: a.answerText, hasImage: Boolean(a.imageBase64) }))),
       JSON.stringify(result.evaluations),
       result.totalScore,
       result.maxScore,
-      `${result.overallGrade} Grade - ${result.keyStrengths?.join(', ')}`
+      `${result.overallGrade} Grade - ${result.keyStrengths.join(', ')}`
     );
   } catch {
     // Ignore store error
@@ -567,46 +664,49 @@ export async function evaluateRtuAnswers(
 
   // Automatically add every wrong or partial/incorrectly answered question to the Mistake Book
   try {
-    if (Array.isArray(result.evaluations)) {
-      for (const ev of result.evaluations) {
-        if (typeof ev.marksAwarded === 'number' && typeof ev.maxMarks === 'number' && ev.marksAwarded < ev.maxMarks) {
-          const qObj = questions.find(q => q.number === String(ev.questionNumber));
-          const qText = qObj ? qObj.questionText : `Question ${ev.questionNumber}`;
-          const marksLost = ev.maxMarks - ev.marksAwarded;
+    for (const ev of result.evaluations) {
+      if (typeof ev.marksAwarded === 'number' && typeof ev.maxMarks === 'number' && ev.marksAwarded < ev.maxMarks) {
+        const qObj = questions.find(q => q.number === String(ev.questionNumber));
+        const qText = qObj ? qObj.questionText : `Question ${ev.questionNumber}`;
+        const marksLost = Math.max(0, ev.maxMarks - ev.marksAwarded);
 
-          // Insert into mistakes table for general revision
-          getDb().prepare(`
-            INSERT INTO mistakes
-              (question_text, wrong_approach, correct_concept, error_category, review_status, exam_type, subject_name, created_at)
-            VALUES (?, ?, ?, ?, 'open', 'RTU', ?, datetime('now'))
-          `).run(
-            `[${subjectName} - Q${ev.questionNumber}] ${qText}`,
-            `Marks lost: ${marksLost.toFixed(1)} / ${ev.maxMarks}. Evaluator Feedback: ${ev.feedback || 'Marks deducted based on RTU marking rubric.'}`,
-            ev.modelAnswerSummary || 'Review standard formula derivation and units.',
-            ev.rubricBreakdown?.formulaMarks && ev.rubricBreakdown.formulaMarks < (ev.maxMarks * 0.25)
-              ? 'formula'
-              : ev.rubricBreakdown?.diagramMarks && ev.rubricBreakdown.diagramMarks < (ev.maxMarks * 0.2)
-              ? 'diagram'
-              : 'step_calculation',
-            subjectName
-          );
+        const formulaMarks = ev.rubricBreakdown?.formulaMarks;
+        const diagramMarks = ev.rubricBreakdown?.diagramMarks;
+        const errorCategory =
+          typeof formulaMarks === 'number' && formulaMarks < ev.maxMarks * 0.25
+            ? 'formula'
+            : typeof diagramMarks === 'number' && diagramMarks < ev.maxMarks * 0.2
+            ? 'diagram'
+            : 'step_calculation';
 
-          // Also insert into gate_mistakes table for unified mistake notebooks & cheat sheets
-          getDb().prepare(`
-            INSERT INTO gate_mistakes
-              (subject_name, section, question_text, correct_answer, user_answer, marks, negative_marks_lost, solution_text, reviewed, notes, created_at)
-            VALUES (?, 'RTU Exam', ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'))
-          `).run(
-            subjectName,
-            `[Q${ev.questionNumber}] ${qText}`,
-            ev.modelAnswerSummary || 'Model answer and step-by-step working',
-            `Awarded ${ev.marksAwarded}/${ev.maxMarks}`,
-            ev.maxMarks,
-            marksLost,
-            ev.modelAnswerSummary || '',
-            ev.feedback || ''
-          );
-        }
+        // Insert into mistakes table for general revision
+        getDb().prepare(`
+          INSERT INTO mistakes
+            (question_text, wrong_approach, correct_concept, error_category, review_status, exam_type, subject_name, created_at)
+          VALUES (?, ?, ?, ?, 'open', 'RTU', ?, datetime('now'))
+        `).run(
+          `[${subjectName} - Q${ev.questionNumber}] ${qText}`,
+          `Marks lost: ${marksLost.toFixed(1)} / ${ev.maxMarks}. Evaluator Feedback: ${ev.feedback || 'Marks deducted based on RTU marking rubric.'}`,
+          ev.modelAnswerSummary || 'Review standard formula derivation and units.',
+          errorCategory,
+          subjectName
+        );
+
+        // Also insert into gate_mistakes table for unified mistake notebooks & cheat sheets
+        getDb().prepare(`
+          INSERT INTO gate_mistakes
+            (subject_name, section, question_text, correct_answer, user_answer, marks, negative_marks_lost, solution_text, reviewed, notes, created_at)
+          VALUES (?, 'RTU Exam', ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'))
+        `).run(
+          subjectName,
+          `[Q${ev.questionNumber}] ${qText}`,
+          ev.modelAnswerSummary || 'Model answer and step-by-step working',
+          `Awarded ${ev.marksAwarded}/${ev.maxMarks}`,
+          ev.maxMarks,
+          marksLost,
+          ev.modelAnswerSummary || '',
+          ev.feedback || ''
+        );
       }
     }
   } catch (err: any) {
@@ -661,36 +761,100 @@ export function getGatePyqList(subjectId?: number, section?: string): GatePyq[] 
 export async function createRtuExamPaper(
   subjectId: number,
   mode: 'END_SEM' | 'MT1' | 'MT2',
-  selectedUnitNumbers: number[] = [1, 2, 3, 4, 5]
+  selectedUnitNumbers: number[] = mode === 'MT1' ? [1, 2] : mode === 'MT2' ? [3, 4, 5] : [1, 2, 3, 4, 5]
 ): Promise<ExamPaperRecord> {
-  const subject = (getDb().prepare('SELECT id, name, code FROM subjects WHERE id = ?').get(subjectId) as unknown) as { id: number; name: string; code: string } | undefined;
+  const subject = (getDb().prepare('SELECT id, name, code FROM subjects WHERE id = ?').get(subjectId) as unknown) as { id: number; name: string; code: string | null } | undefined;
   if (!subject) throw new Error(`Subject ID ${subjectId} not found.`);
 
+  if (
+    subject.code === '3ME1-02' ||
+    subject.code === '4ME1-02' ||
+    /technical communication/i.test(subject.name || '')
+  ) {
+    throw new Error('Technical Communication is excluded from RTU study & paper generation per curriculum rules.');
+  }
+
   const units = (getDb().prepare(`
-    SELECT number, title FROM units WHERE subject_id = ? ORDER BY number ASC
-  `).all(subjectId) as unknown) as Array<{ number: number; title: string }>;
+    SELECT id, number, title FROM units WHERE subject_id = ? ORDER BY number ASC
+  `).all(subjectId) as unknown) as Array<{ id: number; number: number; title: string }>;
 
-  const filteredUnits = units.filter(u => selectedUnitNumbers.includes(u.number));
+  const normalizedSelection = selectedUnitNumbers.length > 0 ? selectedUnitNumbers : [1, 2, 3, 4, 5];
+  const matchedUnits = units.filter(u => normalizedSelection.includes(u.number));
+  const targetUnits = matchedUnits.length > 0 ? matchedUnits : units;
 
-  // Get uploaded PYQ questions for context
-  const existingPyqs = (getDb().prepare(`
-    SELECT part, question_number, question_text, marks FROM rtu_pyqs
+  const topicStmt = getDb().prepare('SELECT title FROM topics WHERE unit_id = ? ORDER BY number ASC LIMIT 25');
+  const unitsWithTopics = targetUnits.map(u => {
+    const topicRows = (topicStmt.all(u.id) as unknown) as Array<{ title: string }>;
+    return {
+      unitNumber: u.number,
+      title: u.title,
+      topics: topicRows.map(t => t.title),
+    };
+  });
+
+  // Query uploaded PYQs matching this subject (prioritizing selected unit numbers)
+  const rawPyqs = (getDb().prepare(`
+    SELECT part, question_number, question_text, marks, unit_number, solution_text AS answer_key
+    FROM rtu_pyqs
     WHERE subject_id = ? OR subject_name LIKE ?
-    ORDER BY year DESC LIMIT 15
-  `).all(subjectId, `%${subject.name}%`) as unknown) as Array<{ part: string; question_number: string; question_text: string; marks: number }>;
+    ORDER BY year DESC, id DESC
+    LIMIT 60
+  `).all(subjectId, `%${subject.name}%`) as unknown) as Array<{
+    part?: string | null;
+    question_number?: string | null;
+    question_text: string;
+    marks?: number | null;
+    unit_number?: number | null;
+    answer_key?: string | null;
+  }>;
 
-  const pyqSnippets = existingPyqs.map(q => `[${q.part}] Q: ${q.question_text} (${q.marks} Marks)`);
+  const unitSet = new Set(normalizedSelection);
+  const matchingUnitPyqs = rawPyqs.filter(q => q.unit_number == null || unitSet.has(Number(q.unit_number)));
+  const pyqPool = (matchingUnitPyqs.length > 0 ? matchingUnitPyqs : rawPyqs).slice(0, 25);
+  const pyqSnippets = pyqPool.map(q => `[${q.part || 'Part B'}] Q: ${q.question_text} (${q.marks || 2} Marks)`);
 
-  const generatedPaper = await generateRtuPaperWithGemini(
-    subject.name,
-    mode,
-    filteredUnits.map(u => ({ unitNumber: u.number, title: u.title })),
-    pyqSnippets
-  );
+  let generatedPaper: any = null;
+  let source: 'gemini' | 'local_fallback' = 'gemini';
+
+  try {
+    const aiPaper = await generateRtuPaperWithGemini(
+      subject.name,
+      mode,
+      unitsWithTopics,
+      pyqSnippets
+    );
+    const hasQuestions =
+      Array.isArray(aiPaper?.sections) &&
+      aiPaper.sections.some((sec: any) => Array.isArray(sec?.questions) && sec.questions.length > 0);
+    if (hasQuestions) {
+      generatedPaper = aiPaper;
+    } else {
+      throw new Error('Gemini returned empty sections.');
+    }
+  } catch (err: any) {
+    console.warn(`[pyqIngest] Gemini RTU paper generation failed, using deterministic PYQ/syllabus fallback: ${formatReadableGeminiError(err)}`);
+    source = 'local_fallback';
+    generatedPaper = buildOfflineRtuPaperFallback({
+      subjectName: subject.name,
+      subjectCode: subject.code,
+      mode,
+      units: unitsWithTopics,
+      pyqs: pyqPool.map(p => ({
+        part: p.part,
+        question_number: p.question_number,
+        question_text: p.question_text,
+        marks: p.marks,
+        unit_number: p.unit_number,
+        answer_key: p.answer_key,
+      })),
+    });
+  }
 
   const title = generatedPaper.title || `${subject.name} - ${mode}`;
-  const totalMarks = generatedPaper.totalMarks || (mode === 'END_SEM' ? 100 : 30);
-  const duration = generatedPaper.durationMinutes || (mode === 'END_SEM' ? 180 : 90);
+  const totalMarks = Number(generatedPaper.totalMarks) || (mode === 'END_SEM' ? 100 : 30);
+  const duration = mode === 'END_SEM' ? 180 : 60;
+  generatedPaper.durationMinutes = duration;
+  generatedPaper.totalMarks = totalMarks;
 
   const res = getDb().prepare(`
     INSERT INTO exam_papers (exam_type, title, subject_id, config_json, questions_json, duration_minutes, total_marks, created_at)
@@ -699,7 +863,7 @@ export async function createRtuExamPaper(
     `RTU_${mode}`,
     title,
     subjectId,
-    JSON.stringify({ mode, selectedUnits: selectedUnitNumbers }),
+    JSON.stringify({ mode, selectedUnits: normalizedSelection, source }),
     JSON.stringify(generatedPaper),
     duration,
     totalMarks
@@ -714,6 +878,7 @@ export async function createRtuExamPaper(
     duration_minutes: duration,
     total_marks: totalMarks,
     created_at: new Date().toISOString(),
+    source,
   };
 }
 
@@ -730,21 +895,25 @@ export function listRtuExamPapers(limit = 20): ExamPaperRecord[] {
 }
 
 export function getGateCbtPaper(mode: 'STRICT_CBT' | 'PRACTICE' = 'STRICT_CBT'): ExamPaperRecord {
-  // Query questions from gate_pyqs or questions table
+  // Query questions strictly scoped to GATE
   let pyqs = (getDb().prepare(`
     SELECT * FROM gate_pyqs ORDER BY year DESC, question_number ASC LIMIT 65
   `).all() as unknown) as any[];
 
   if (pyqs.length < 15) {
-    // Fallback to questions table
+    const remaining = Math.max(0, 65 - pyqs.length);
     const fallbackQs = (getDb().prepare(`
-      SELECT id, text as question_text, type, marks, options_json, answer as answer_key, solution as solution_text
-      FROM questions WHERE exam = 'GATE' OR origin = 'user_created' LIMIT 65
-    `).all() as unknown) as any[];
+      SELECT q.id, q.text as question_text, q.type, q.marks, q.options_json,
+             q.answer as answer_key, q.solution as solution_text, s.name as subject_name
+      FROM questions q
+      LEFT JOIN subjects s ON s.id = q.subject_id
+      WHERE q.exam = 'GATE'
+        AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+      LIMIT ?
+    `).all(remaining) as unknown) as any[];
     pyqs = [...pyqs, ...fallbackQs];
   }
 
-  // Format into standard 65 questions (or available count)
   const formattedQuestions = pyqs.map((q, idx) => {
     let options: string[] = [];
     try {
@@ -756,7 +925,19 @@ export function getGateCbtPaper(mode: 'STRICT_CBT' | 'PRACTICE' = 'STRICT_CBT'):
     const type = (q.type || 'MCQ').toUpperCase();
     const marks = Number(q.marks) || (idx < 25 ? 1 : 2);
     const negativeMarks = type === 'MCQ' ? (marks === 2 ? 0.66 : 0.33) : 0;
-    const section = idx < 10 ? 'General Aptitude' : idx < 25 ? 'Engineering Mathematics' : 'Mechanical Engineering';
+    const rawSec = String(q.section || '');
+    const section =
+      rawSec === 'GA' || rawSec === 'General Aptitude'
+        ? 'General Aptitude'
+        : rawSec === 'EM' || rawSec === 'Engineering Mathematics'
+        ? 'Engineering Mathematics'
+        : rawSec === 'ME' || rawSec === 'Mechanical Engineering'
+        ? 'Mechanical Engineering'
+        : idx < 10
+        ? 'General Aptitude'
+        : idx < 25
+        ? 'Engineering Mathematics'
+        : 'Mechanical Engineering';
 
     return {
       id: q.id || idx + 1,
@@ -771,6 +952,7 @@ export function getGateCbtPaper(mode: 'STRICT_CBT' | 'PRACTICE' = 'STRICT_CBT'):
       marks,
       negativeMarks,
       solution: q.solution_text || q.solution,
+      figurePath: q.figure_path || undefined,
     };
   });
 
@@ -778,33 +960,47 @@ export function getGateCbtPaper(mode: 'STRICT_CBT' | 'PRACTICE' = 'STRICT_CBT'):
     ? 'Official GATE CBT Mock Exam (65 Qs / 180 min / Strict Focus Lock)'
     : 'GATE Practice Mock Exam (Flexible)';
 
+  const totalMarks =
+    formattedQuestions.length === 65
+      ? 100
+      : Math.max(formattedQuestions.reduce((s, q) => s + q.marks, 0), 1);
+
   const paperData = {
     title,
     mode,
     totalQuestions: formattedQuestions.length,
-    totalMarks: 100,
+    totalMarks,
     durationMinutes: 180,
     questions: formattedQuestions,
   };
 
+  const examType = mode === 'STRICT_CBT' ? 'GATE_MAIN' : 'GATE_MOCK';
   const res = getDb().prepare(`
     INSERT INTO exam_papers (exam_type, title, subject_id, config_json, questions_json, duration_minutes, total_marks, created_at)
-    VALUES (?, ?, NULL, ?, ?, 180, 100, datetime('now'))
+    VALUES (?, ?, NULL, ?, ?, 180, ?, datetime('now'))
   `).run(
-    mode === 'STRICT_CBT' ? 'GATE_MAIN' : 'GATE_MOCK',
+    examType,
     title,
     JSON.stringify({ mode }),
-    JSON.stringify(paperData)
+    JSON.stringify(paperData),
+    totalMarks
   );
+  const paperId = Number(res.lastInsertRowid);
+
+  const attemptRes = getDb().prepare(`
+    INSERT INTO exam_attempts (paper_id, exam_type, started_at, max_score, created_at)
+    VALUES (?, ?, datetime('now'), ?, datetime('now'))
+  `).run(paperId, examType, totalMarks);
 
   return {
-    id: Number(res.lastInsertRowid),
-    exam_type: mode === 'STRICT_CBT' ? 'GATE_MAIN' : 'GATE_MOCK',
+    id: paperId,
+    attemptId: Number(attemptRes.lastInsertRowid),
+    exam_type: examType,
     title,
     subject_id: null,
     questions_json: JSON.stringify(paperData),
     duration_minutes: 180,
-    total_marks: 100,
+    total_marks: totalMarks,
     created_at: new Date().toISOString(),
   };
 }

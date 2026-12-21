@@ -1,12 +1,12 @@
 import React from 'react';
 import {
-  ChevronDown, ChevronRight, BookOpen, FileText, Link2, Unlink, X, ExternalLink,
-  GraduationCap, AlertTriangle, Check, RefreshCw, Plus,
+  ChevronDown, ChevronRight, FileText, Link2, Unlink, X,
+  GraduationCap, AlertTriangle, Check, RefreshCw,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import type { TreeSubject, TreeUnit, TreeTopic, TopicDetail, MappingRow } from '../../../shared/types';
-import { Badge, EmptyState, ErrorState, Loading, ProgressBar, SectionHeader, Spinner, Tabs } from './ui';
+import { Badge, EmptyState, ErrorState, Loading, ProgressBar, SectionHeader, Tabs } from './ui';
 import { pct, statusLabel, statusColor, dateLabel, relativeDays } from '../lib/format';
 import { MasteryModal } from './MasteryModal';
 

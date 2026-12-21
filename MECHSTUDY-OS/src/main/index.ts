@@ -24,9 +24,26 @@ import { indexAllTextLayers } from './services/indexer';
 import { getLectureById } from './services/lectures';
 import { serveLectureVideoRequest } from './services/lecturesHelpers';
 import { restoreOsDndOnQuit } from './services/dnd';
+import { startVideoFactoryScheduler, stopVideoFactoryScheduler } from './services/videoFactory';
+import { disconnectNotebookLmCdp } from './services/notebooklmAutomation';
+import { startVideoFolderWatcher, stopVideoFolderWatcher } from './services/videoFolderWatcher';
 
 app.setName('MECHSTUDY OS');
 app.setAppUserModelId('com.mechstudy.os');
+
+if (process.env.MECHSTUDY_ALLOW_MULTI_INSTANCE !== '1') {
+  const gotSingleInstanceLock = app.requestSingleInstanceLock();
+  if (!gotSingleInstanceLock) {
+    app.quit();
+  } else {
+    app.on('second-instance', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+    });
+  }
+}
 
 // Development-only debugging hook. Set MECHSTUDY_DEBUG_PORT=9222 before
 // `npm run dev` to attach Chrome DevTools / automation. Never enabled in a
@@ -338,11 +355,12 @@ app.whenReady().then(() => {
     buildMenu();
     createWindow();
 
-    // Centralized security handlers for all WebContents (main window, OCR renders, popups)
+    // Centralized security handlers for all WebContents (main window stays strictly offline/file://)
     app.on('web-contents-created', (_event, contents) => {
       contents.on('will-attach-webview', (waEvent) => {
         waEvent.preventDefault();
       });
+
       contents.setWindowOpenHandler(({ url }) => {
         if (/^https?:/i.test(url)) shell.openExternal(url);
         return { action: 'deny' };
@@ -359,6 +377,12 @@ app.whenReady().then(() => {
 
     cleanupExpiredScreenshots();
     startReminderScheduler(() => mainWindow);
+    startVideoFactoryScheduler();
+    startVideoFolderWatcher(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('lectures:updated', { at: new Date().toISOString() });
+      }
+    });
     // Defer background extraction of selectable text so UI starts instantaneously
     setTimeout(() => {
       indexAllTextLayers().catch(err => console.warn('[main] Background text layer indexing error:', err));
@@ -388,6 +412,9 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (e) => {
   console.log('[main] app before-quit fired');
   stopReminderScheduler();
+  stopVideoFactoryScheduler();
+  stopVideoFolderWatcher();
+  void disconnectNotebookLmCdp().catch(() => {});
   restoreOsDndOnQuit();
   destroyOcrWindow();
 });

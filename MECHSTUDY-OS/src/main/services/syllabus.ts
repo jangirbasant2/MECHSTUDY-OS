@@ -28,6 +28,8 @@ export function listSubjects(examType: string) {
     FROM subjects s
     JOIN syllabus_versions v ON v.id = s.version_id
     WHERE v.exam_type = ?
+      AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+      AND s.name NOT LIKE '%Technical Communication%'
     ORDER BY s.is_practical, s.sort_order, s.id`, examType);
 }
 
@@ -68,6 +70,8 @@ export function syllabusTree(examType: string): TreeNode[] {
     LEFT JOIN topic_progress p ON p.topic_id = t.id
     LEFT JOIN review_schedule r ON r.topic_id = t.id
     WHERE v.exam_type = ?
+      AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+      AND s.name NOT LIKE '%Technical Communication%'
     ORDER BY s.is_practical, s.sort_order, s.id, u.sort_order, u.id, t.sort_order, t.id`, examType);
 
   const bySubject = new Map<number, TreeNode>();

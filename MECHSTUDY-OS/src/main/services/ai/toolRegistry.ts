@@ -1,17 +1,23 @@
 import { all, get, run, getDb } from '../../db';
 import {
   listTasks, createTask, updateTask, deleteTask,
-  startSession, endSession, tickSession, deleteSession, updateSession, getSession, listSessions, analyticsSummary,
-  topicProgressMap, setTopicProgress
+  startSession, endSession, deleteSession, updateSession, getSession, listSessions, analyticsSummary,
+  setTopicProgress
 } from '../study';
 import { progressSummary } from '../syllabus';
 import { search } from '../search';
-import { listQuestions, listMistakes } from '../practice';
+import { listMistakes } from '../practice';
 import { listExamSessions } from '../exam';
 import { getAiSettings } from './settings';
 import { getConversationDocuments, attachDocumentToConversation } from './chat';
-import { analyzeDocumentForTopic, getDocumentProcessingStatus } from './documentProcessor';
-import { searchGroundedLibraryDocuments, type CanonicalSubjectKey } from './libraryRetrieval';
+import { analyzeDocumentForTopic } from './documentProcessor';
+import {
+  parseLibraryQueryIntent,
+  searchGroundedLibraryDocuments,
+  SUBJECT_ALIAS_MAP,
+  type CanonicalSubjectKey,
+} from './libraryRetrieval';
+import { createVideoGenPlan, getSubjectStudyRoadmap } from '../videoFactory';
 
 export interface ToolDefinition {
   type: 'function';
@@ -683,6 +689,32 @@ export class ToolRegistry {
           parameters: {
             type: 'object',
             properties: {},
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'generate_subject_lecture_videos',
+          description: 'Run the Auto-Lecture Video Factory for a subject (e.g. "Make videos for MOS"): selects the best detailed PDF notes, splits oversized PDFs safely inside temp chunks, breaks all syllabus units/topics into granular ~8-10 min NotebookLM Video Overview prompts with dynamic visuals, worked numerical examples, and closing PYQs, and queues/starts generation with 5-hour auto-resume.',
+          parameters: {
+            type: 'object',
+            properties: {
+              subjectName: {
+                type: 'string',
+                description: 'Subject name or alias (e.g. "MOS", "Strength of Materials", "Engineering Thermodynamics", "Fluid Mechanics").',
+              },
+              mode: {
+                type: 'string',
+                enum: ['RTU', 'GATE'],
+                description: 'Syllabus track: RTU or GATE (defaults to RTU).',
+              },
+              autoStart: {
+                type: 'boolean',
+                description: 'Whether to start NotebookLM Studio generation immediately if signed in (default true).',
+              },
+            },
+            required: ['subjectName'],
           },
         },
       },
@@ -2073,6 +2105,91 @@ export class ToolRegistry {
             percent: `${s.percent}%`,
             date: s.startedAt,
           })),
+        };
+      }
+
+      case 'generate_subject_lecture_videos': {
+        const rawSubject = String(args.subjectName || '').trim();
+        if (!rawSubject) {
+          throw new Error('Specify a subject name (e.g. "Make videos for MOS" or "Engineering Thermodynamics").');
+        }
+        if (/technical\s+communication|3me1-02|4me1-02/i.test(rawSubject)) {
+          throw new Error('Technical Communication is excluded from MECHSTUDY OS.');
+        }
+
+        const mode: 'RTU' | 'GATE' = String(args.mode || 'RTU').toUpperCase() === 'GATE' ? 'GATE' : 'RTU';
+        const intent = parseLibraryQueryIntent(rawSubject);
+        const canonicalName = intent.subjectKey ? SUBJECT_ALIAS_MAP[intent.subjectKey].displayName : rawSubject;
+
+        let subjectRow = get<{ id: number; name: string; code: string | null }>(
+          `SELECT s.id, s.name, s.code
+           FROM subjects s
+           JOIN syllabus_versions v ON v.id = s.version_id
+           WHERE v.exam_type = ?
+             AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+             AND s.name NOT LIKE '%Technical Communication%'
+             AND (LOWER(s.name) LIKE LOWER(?) OR LOWER(s.code) LIKE LOWER(?) OR LOWER(s.name) LIKE LOWER(?))
+           ORDER BY s.is_practical ASC, COALESCE(s.semester, 99), s.id ASC
+           LIMIT 1`,
+          mode,
+          `%${canonicalName}%`,
+          `%${rawSubject}%`,
+          `%${rawSubject}%`,
+        );
+
+        if (!subjectRow && intent.subjectKey) {
+          for (const pat of SUBJECT_ALIAS_MAP[intent.subjectKey].dbNamePatterns) {
+            subjectRow = get<{ id: number; name: string; code: string | null }>(
+              `SELECT s.id, s.name, s.code
+               FROM subjects s
+               JOIN syllabus_versions v ON v.id = s.version_id
+               WHERE v.exam_type = ? AND LOWER(s.name) LIKE LOWER(?)
+                 AND (s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))
+                 AND s.name NOT LIKE '%Technical Communication%'
+               ORDER BY COALESCE(s.semester, 99), s.id ASC
+               LIMIT 1`,
+              mode,
+              pat,
+            );
+            if (subjectRow) break;
+          }
+        }
+
+        if (!subjectRow) {
+          throw new Error(`Could not find ${mode} syllabus subject matching "${rawSubject}".`);
+        }
+
+        const autoStart = args.autoStart !== undefined ? Boolean(args.autoStart) : true;
+        const detail = await createVideoGenPlan({
+          subjectId: subjectRow.id,
+          mode,
+          autoStart,
+        });
+        const roadmap = getSubjectStudyRoadmap(subjectRow.id, mode);
+
+        return {
+          success: true,
+          jobId: detail.job.id,
+          subjectId: subjectRow.id,
+          subjectName: detail.job.subject_name,
+          mode: detail.job.mode,
+          notebookName: detail.job.notebook_name,
+          status: detail.job.status,
+          sourceDocuments: detail.job.source_docs.map(d => ({
+            filename: d.filename,
+            noteType: d.noteType,
+            pageCount: d.pageCount,
+          })),
+          chunkCount: detail.job.chunk_files.length,
+          totalVideos: detail.job.total_items,
+          videos: detail.items.slice(0, 20).map(v => ({
+            order: v.sort_order,
+            unitNumber: v.unit_number,
+            videoTitle: v.video_title,
+            topics: v.topic_titles,
+            pyqReference: v.pyq_reference,
+          })),
+          roadmapStepsCount: roadmap.steps.length,
         };
       }
 

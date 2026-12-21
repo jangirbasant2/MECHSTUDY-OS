@@ -258,7 +258,6 @@ export function computeExamResult(opts: {
   const perQuestion: QuestionScore[] = [];
   const correct: string[] = [];   // running counters per breakdown axis
   const wrong: string[] = [];
-  const skipped: string[] = [];
 
   const subject = new Map<number, ExamBreakdownRow>();
   const type = new Map<number, ExamBreakdownRow>();

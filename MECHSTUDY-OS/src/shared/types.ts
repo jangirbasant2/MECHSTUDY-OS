@@ -711,7 +711,6 @@ export interface AiSettings {
   maxDailyStudyHours: number; // e.g. 6
   autoRag: boolean;
   ragTopK: number;
-  ollamaHost?: string;  // Legacy fallback
   embeddingModel?: string;
 }
 
@@ -780,6 +779,7 @@ export interface ReaderSettings {
 export interface UserProfile {
   id: number;
   username?: string;
+  current_semester?: number;
   total_xp: number;
   rtu_xp: number;
   gate_xp: number;
@@ -864,6 +864,8 @@ export interface ExamPaperRecord {
   exam_type: string;
   title: string;
   subject_id: number | null;
+  attemptId?: number;
+  source?: 'gemini' | 'local_fallback';
   config_json?: string | null;
   questions_json: string;
   duration_minutes: number;
@@ -1115,6 +1117,7 @@ export interface LectureRow {
   subject_code?: string | null;
   unit_number?: number | null;
   unit_title?: string | null;
+  topic_summary?: string | null;
   file_exists?: boolean;
 }
 
@@ -1125,6 +1128,7 @@ export interface CreateLectureInput {
   unitId?: number | null;
   chapterName?: string;
   title?: string;
+  topicSummary?: string | null;
   filePath: string;
 }
 
@@ -1237,6 +1241,181 @@ export interface AdminStats {
   redeemedKeysCount: number;
   availableKeysCount: number;
 }
+
+/* ---------------- Auto-Lecture Video Factory (Gemini + NotebookLM) ---------------- */
+
+export type VideoFactoryFormat = 'explainer' | 'cinematic' | 'short';
+
+export interface VideoFactorySettings {
+  format: VideoFactoryFormat;
+  cooldownHours: number;
+  historyLimit: number;
+  autoSweep: boolean;
+}
+
+export type VideoGenJobStatus =
+  | 'planning'
+  | 'running'
+  | 'rate_limited'
+  | 'paused'
+  | 'completed'
+  | 'failed';
+
+export type VideoGenItemStatus =
+  | 'pending'
+  | 'generating'
+  | 'ready_to_download'
+  | 'rate_limited'
+  | 'completed'
+  | 'failed';
+
+export interface VideoGenSourceDoc {
+  documentId: number;
+  filename: string;
+  path: string;
+  sizeBytes: number;
+  pageCount: number | null;
+  noteType: string;
+  isShortNotesFallback: boolean;
+}
+
+export interface VideoGenChunkInfo {
+  chunkIndex: number;
+  sourceDocumentId: number;
+  sourceFilename: string;
+  chunkPath: string;
+  chunkFilename: string;
+  startPage: number;
+  endPage: number;
+  pageCount: number;
+  sizeBytes: number;
+  wasSplit: boolean;
+}
+
+export interface VideoGenItemRecord {
+  id: number;
+  job_id: number;
+  sort_order: number;
+  unit_id: number | null;
+  unit_number: number | null;
+  unit_title: string;
+  topic_ids: number[];
+  topic_titles: string[];
+  video_title: string;
+  prompt_text: string;
+  visual_prompt: string;
+  pyq_reference: string | null;
+  chunk_index: number;
+  status: VideoGenItemStatus;
+  output_path: string | null;
+  lecture_id: number | null;
+  nlm_artifact_signature?: string | null;
+  error_message: string | null;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoGenJobRecord {
+  id: number;
+  mode: 'RTU' | 'GATE';
+  semester: number | null;
+  subject_id: number | null;
+  subject_name: string;
+  subject_code: string | null;
+  notebook_name: string;
+  notebook_url: string | null;
+  source_docs: VideoGenSourceDoc[];
+  chunk_files: VideoGenChunkInfo[];
+  status: VideoGenJobStatus;
+  total_items: number;
+  completed_items: number;
+  cooldown_hours: number;
+  retry_after: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoGenJobDetail {
+  job: VideoGenJobRecord;
+  items: VideoGenItemRecord[];
+}
+
+export interface NotebookLmAuthStatus {
+  signedIn: boolean;
+  windowOpen: boolean;
+  waitingForSignIn?: boolean;
+  currentUrl: string | null;
+  lastCheckedAt: string;
+  note?: string;
+  backend?: 'chrome_cdp';
+  systemBrowser?: 'chrome' | 'edge' | null;
+  cdpPort?: number | null;
+  profileDir?: string;
+}
+
+export interface SubjectRoadmapStep {
+  stepNumber: number;
+  kind: 'watch_video' | 'practice_pyq' | 'revise_formulas';
+  title: string;
+  subtitle: string;
+  unitNumber?: number | null;
+  lectureId?: number | null;
+  itemId?: number | null;
+  status: 'ready' | 'pending' | 'generating' | 'rate_limited' | 'watched' | 'failed';
+  pyqReference?: string | null;
+}
+
+export interface SubjectStudyRoadmap {
+  subjectId: number;
+  subjectName: string;
+  mode: 'RTU' | 'GATE';
+  totalVideos: number;
+  completedVideos: number;
+  watchedVideos: number;
+  jobStatus: VideoGenJobStatus | null;
+  retryAfter: string | null;
+  steps: SubjectRoadmapStep[];
+}
+
+export interface VideoFactoryProgressEvent {
+  jobId: number;
+  itemId?: number;
+  status: VideoGenJobStatus;
+  stage: string;
+  message: string;
+  completedItems: number;
+  totalItems: number;
+  retryAfter?: string | null;
+  manualAssistRequired?: boolean;
+}
+
+export interface SyncReadyVideosItemResult {
+  signature: string;
+  title: string;
+  duration: string;
+  status: 'downloaded' | 'skipped_duplicate' | 'failed';
+  filePath?: string;
+  lectureId?: number;
+  unitNumber?: number | null;
+  error?: string;
+}
+
+export interface SyncReadyVideosResult {
+  notebookUrl: string | null;
+  notebookTitle: string | null;
+  scannedCards: number;
+  readyCards: number;
+  downloadedCount: number;
+  importedCount: number;
+  skippedAlreadyDownloaded: number;
+  generatingCount: number;
+  scheduledResetText: string | null;
+  importedPaths: string[];
+  items: SyncReadyVideosItemResult[];
+}
+
 
 
 

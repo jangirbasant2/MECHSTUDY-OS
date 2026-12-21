@@ -6,7 +6,6 @@ import { all, get, run } from '../db';
 import { indexPageText } from './search';
 import { renderPageToPng } from './ocrRender';
 import { geminiOcrPage, getEffectiveApiKey } from './ai/gemini';
-import { getAiSettings } from './ai/settings';
 
 /**
  * OCR pipeline.

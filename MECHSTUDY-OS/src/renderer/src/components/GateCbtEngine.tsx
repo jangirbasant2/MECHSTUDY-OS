@@ -4,14 +4,12 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
-  Timer, Calculator, ShieldAlert, Award, CheckCircle2, AlertTriangle,
-  RotateCcw, Sparkles, User, ChevronRight, HelpCircle, ArrowRight, BookOpen,
+  Timer, Calculator, ShieldAlert, CheckCircle2,
+  RotateCcw, Sparkles, User, ArrowRight, BookOpen,
   Zap, Lightbulb, Target, AlertCircle, X,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
-import { Modal } from './ui';
-import { evaluateToNumber } from '../../../shared/mathExpr';
 
 interface GateQuestion {
   id: number;
@@ -35,6 +33,7 @@ export function GateCbtEngine() {
   const setExamActive = useApp(s => s.setExamActive);
 
   const [mode, setMode] = React.useState<'STRICT_CBT' | 'PRACTICE'>('STRICT_CBT');
+  const [attemptId, setAttemptId] = React.useState<number | null>(null);
   const [running, setRunning] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [questions, setQuestions] = React.useState<GateQuestion[]>([]);
@@ -80,13 +79,16 @@ export function GateCbtEngine() {
       toast('Focus Violation: You switched tabs or minimized the exam window. The strict CBT exam has terminated.', 'error');
     };
 
-    window.addEventListener('blur', handleFocusLoss);
-    document.addEventListener('visibilitychange', () => {
+    const handleVisibility = () => {
       if (document.hidden) handleFocusLoss();
-    });
+    };
+
+    window.addEventListener('blur', handleFocusLoss);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.removeEventListener('blur', handleFocusLoss);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [running, mode, examResult, violationTerminated, toast]);
 
@@ -128,6 +130,7 @@ export function GateCbtEngine() {
         initialStatuses[q.id] = idx === 0 ? 'not_answered' : 'not_visited';
       });
 
+      setAttemptId(paperRecord.attemptId ?? null);
       setQuestions(qs);
       setStatuses(initialStatuses);
       setAnswers({});
@@ -231,13 +234,26 @@ export function GateCbtEngine() {
 
     const mistakeRecords: any[] = [];
 
+    const sectionSubject = (section: string) =>
+      section === 'GA' || section === 'General Aptitude'
+        ? 'General Aptitude'
+        : section === 'EM' || section === 'Engineering Mathematics'
+        ? 'Engineering Mathematics'
+        : 'Mechanical Engineering';
+
+    const normalizeMsq = (val: string) =>
+      val.split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean).sort().join(',');
+
     questions.forEach(q => {
       const userAns = (answers[q.id] || '').trim();
+      const qType = (q.type || 'MCQ').toUpperCase();
+      const subName = sectionSubject(q.section);
+
       if (!userAns) {
         unattemptedCount++;
         mistakeRecords.push({
           question_id: q.id,
-          subject_name: q.section === 'GA' ? 'General Aptitude' : q.section === 'EM' ? 'Engineering Mathematics' : 'Mechanical Engineering',
+          subject_name: subName,
           section: q.section,
           question_text: q.questionText,
           options_json: q.options ? JSON.stringify(q.options) : null,
@@ -252,7 +268,7 @@ export function GateCbtEngine() {
       }
 
       let isCorrect = false;
-      if (q.type === 'NAT') {
+      if (qType === 'NAT') {
         const numVal = parseFloat(userAns);
         if (!isNaN(numVal)) {
           if (q.natRangeStart !== undefined && q.natRangeEnd !== undefined) {
@@ -261,27 +277,29 @@ export function GateCbtEngine() {
             isCorrect = Math.abs(numVal - parseFloat(q.answerKey)) < 0.01;
           }
         }
+      } else if (qType === 'MSQ') {
+        isCorrect = Boolean(q.answerKey && normalizeMsq(userAns) === normalizeMsq(q.answerKey));
       } else {
-        isCorrect = userAns.toLowerCase() === (q.answerKey || '').toLowerCase();
+        isCorrect = userAns.toUpperCase() === (q.answerKey || '').trim().toUpperCase();
       }
 
       if (isCorrect) {
         score += q.marks;
         correctCount++;
-        if (q.section === 'GA') gaScore += q.marks;
-        else if (q.section === 'EM') emScore += q.marks;
+        if (subName === 'General Aptitude') gaScore += q.marks;
+        else if (subName === 'Engineering Mathematics') emScore += q.marks;
         else meScore += q.marks;
       } else {
         score -= q.negativeMarks;
         wrongCount++;
         negativeMarksLost += q.negativeMarks;
-        if (q.section === 'GA') gaScore -= q.negativeMarks;
-        else if (q.section === 'EM') emScore -= q.negativeMarks;
+        if (subName === 'General Aptitude') gaScore -= q.negativeMarks;
+        else if (subName === 'Engineering Mathematics') emScore -= q.negativeMarks;
         else meScore -= q.negativeMarks;
 
         mistakeRecords.push({
           question_id: q.id,
-          subject_name: q.section === 'GA' ? 'General Aptitude' : q.section === 'EM' ? 'Engineering Mathematics' : 'Mechanical Engineering',
+          subject_name: subName,
           section: q.section,
           question_text: q.questionText,
           options_json: q.options ? JSON.stringify(q.options) : null,
@@ -295,14 +313,15 @@ export function GateCbtEngine() {
       }
     });
 
-    const timeTaken = 10800 - secondsRemaining;
+    const timeTaken = Math.max(0, 10800 - secondsRemaining);
     const attemptedCount = correctCount + wrongCount;
     const accuracy = attemptedCount > 0 ? Math.round((correctCount / attemptedCount) * 100) : 0;
     const avgSecondsPerQ = attemptedCount > 0 ? Math.round(timeTaken / attemptedCount) : 0;
+    const totalPaperMarks = Math.max(questions.reduce((s, q) => s + q.marks, 0), 100);
 
     const resultPayload = {
       score: Math.max(0, Math.round(score * 100) / 100),
-      totalMarks: 100,
+      totalMarks: totalPaperMarks,
       correctCount,
       wrongCount,
       unattemptedCount,
@@ -319,10 +338,16 @@ export function GateCbtEngine() {
     setExamResult(resultPayload);
     toast(auto ? 'Time expired. Exam auto-submitted!' : 'Exam submitted successfully!', 'success');
 
-    // Auto-save mistakes into GATE Mistake Notebook
-    if (mistakeRecords.length > 0) {
-      api.pyq.recordGateMistakes(1, mistakeRecords).catch(() => {});
-    }
+    // Persist GATE exam attempt + mistakes into SQLite
+    void api.pyq.submitGateAttempt({
+      attemptId: attemptId ?? undefined,
+      examType: mode === 'STRICT_CBT' ? 'GATE_MAIN' : 'GATE_MOCK',
+      timeSpentSeconds: timeTaken,
+      score: resultPayload.score,
+      maxScore: resultPayload.totalMarks,
+      responsesJson: JSON.stringify(answers),
+      mistakes: mistakeRecords,
+    }).catch(() => {});
 
     // Award XP
     api.gamification.awardXp(Math.max(20, Math.round(score * 2)), 'GATE');

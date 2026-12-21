@@ -15,7 +15,6 @@ import type {
   QuestionScore,
 } from '../../shared/exam';
 import {
-  normalizeExamConfig,
   computeExamResult,
   remainingSeconds,
   isExpired,

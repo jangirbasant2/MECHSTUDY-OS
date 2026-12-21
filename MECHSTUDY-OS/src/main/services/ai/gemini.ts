@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import dns from 'node:dns';
 import { getAiSettings } from './settings';
 import { safeParseGeminiJson } from './jsonSafe';
+import { retryGeminiOperation } from './geminiHelpers';
 
 // Prioritize IPv4 for undici fetch to Google AI Studio endpoints
 try {
@@ -97,7 +98,9 @@ export async function testGeminiApiKey(
         temperature: 0.1,
       },
     });
-    const text = response?.text?.trim() || 'OK';
+    if (!response?.text && !response?.candidates?.length) {
+      return { ok: false, error: 'Gemini returned an empty test response.' };
+    }
     return { ok: true, model: cleanModel };
   } catch (err: any) {
     return {
@@ -511,14 +514,14 @@ Generate an official-format RTU Question Paper for:
 FORMAT SPECIFICATIONS:
 ${
   mode === 'END_SEM'
-    ? `RTU End-Semester Pattern (Total 80/100 Marks):
+    ? `RTU End-Semester Pattern (Total 100 Marks, 180 Minutes / 3 Hours):
 - Part A: 10 Short conceptual/formula questions (2 marks each = 20 Marks). Compulsory, 2 from each unit.
 - Part B: 7 Analytical / Numerical problems (8 marks each, answer any 5 = 40 Marks).
 - Part C: 5 Comprehensive derivations / design problems with internal choices (15 marks each, answer any 2 = 30 Marks).`
-    : `RTU Mid-Term Exam Pattern (Total 30 Marks, 90 Minutes):
+    : `RTU Mid-Term Exam Pattern (Total 30 Marks, 60 Minutes / 1 Hour):
 - Part A: 4 Short questions covering selected units (2 marks each = 8 Marks).
-- Part B: 3 Numerical / Analytical problems (4 marks each, answer 2 = 8 Marks).
-- Part C: 2 In-depth derivations / design questions (7 marks each, answer 2 = 14 Marks).`
+- Part B: 3 Numerical / Analytical problems (4 marks each, answer any 2 = 8 Marks).
+- Part C: 2 In-depth derivations / design questions (7 marks each, answer both = 14 Marks).`
 }
 
 ${existingPyqSnippets.length > 0 ? `REFERENCE RECURRING RTU PYQS TO INCORPORATE / ADAPT:\n${existingPyqSnippets.slice(0, 10).join('\n---\n')}` : ''}
@@ -529,7 +532,7 @@ Return ONLY valid JSON matching this structure:
 {
   "title": "${subjectName} - ${mode === 'END_SEM' ? 'Predicted End-Semester Paper' : mode === 'MT1' ? 'Mid-Term 1 Exam' : 'Mid-Term 2 Exam'}",
   "totalMarks": ${mode === 'END_SEM' ? 100 : 30},
-  "durationMinutes": ${mode === 'END_SEM' ? 180 : 90},
+  "durationMinutes": ${mode === 'END_SEM' ? 180 : 60},
   "sections": [
     {
       "name": "Part A",
@@ -555,15 +558,24 @@ Return ONLY valid JSON matching this structure:
   ]
 }`;
 
-  const response = await ai.models.generateContent({
-    model: selectedModel,
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    config: {
-      temperature: 0.2,
-      maxOutputTokens: 8192,
-      responseMimeType: 'application/json',
-    },
-  });
+  const response = await retryGeminiOperation(
+    (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          temperature: 0.2,
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+        },
+      }),
+    {
+      preferredModel: selectedModel,
+      timeoutMs: 60_000,
+      maxRetriesPerModel: 2,
+      label: 'RTU paper generation',
+    }
+  );
 
   const text = response.text?.trim() || '{}';
   return safeParseGeminiJson(text, 'generated RTU paper response');
@@ -588,6 +600,12 @@ export async function evaluateRtuAnswersWithGemini(
   const selectedModel = normalizeGeminiModel(model || getAiSettings().selectedModel);
   const ai = getGeminiClient(key);
 
+  const sanitizedAnswersForPrompt = studentAnswers.map(a => ({
+    questionNumber: a.questionNumber,
+    answerText: a.answerText || (a.imageBase64 ? '[See attached scanned handwritten answer sheet image]' : ''),
+    hasImageAttachment: Boolean(a.imageBase64),
+  }));
+
   const prompt = `You are a strict, veteran professor and university evaluator at Rajasthan Technical University (RTU), Kota.
 You are evaluating a student's answer sheet for the paper: "${paperTitle}" in "${subjectName}".
 
@@ -598,7 +616,7 @@ RTU OFFICIAL STEP-MARKING RUBRIC:
 - 4. Final Result & Units (approx 15% weightage): Correct magnitude, correct SI units, and boxed answer.
 
 STUDENT ANSWERS TO EVALUATE:
-${JSON.stringify(studentAnswers, null, 2)}
+${JSON.stringify(sanitizedAnswersForPrompt, null, 2)}
 
 OFFICIAL QUESTIONS:
 ${JSON.stringify(questions, null, 2)}
@@ -638,25 +656,36 @@ Return ONLY a JSON object matching this schema:
   // Attach any uploaded handwritten answer sheet images
   for (const ans of studentAnswers) {
     if (ans.imageBase64) {
-      const cleanBase64 = ans.imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
+      const mimeMatch = ans.imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+      const cleanBase64 = ans.imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
       parts.push({
         inlineData: {
-          mimeType: 'image/jpeg',
+          mimeType,
           data: cleanBase64,
         },
       });
     }
   }
 
-  const response = await ai.models.generateContent({
-    model: selectedModel,
-    contents: [{ role: 'user', parts }],
-    config: {
-      temperature: 0.1,
-      maxOutputTokens: 8192,
-      responseMimeType: 'application/json',
-    },
-  });
+  const response = await retryGeminiOperation(
+    (activeModel) =>
+      ai.models.generateContent({
+        model: activeModel,
+        contents: [{ role: 'user', parts }],
+        config: {
+          temperature: 0.1,
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+        },
+      }),
+    {
+      preferredModel: selectedModel,
+      timeoutMs: 60_000,
+      maxRetriesPerModel: 2,
+      label: 'RTU answer evaluation',
+    }
+  );
 
   const rawJson = response.text?.trim() || '{}';
   return safeParseGeminiJson(rawJson, 'structured answer evaluation response from AI');

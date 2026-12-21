@@ -15,13 +15,15 @@ import type {
   TemporaryScreenshotRecord, ReminderSettings, ReminderNotificationPayload, ReaderSettings,
   UserProfile, UserTrophy, TopicQuizResult, RtuPyq, GatePyq, ExamPaperRecord, IngestPyqResult,
   PyqIngestProgress, GateMistakeRecord, RtuEvaluationResult, DueRevisionTopic,
-  FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetOptions, CheatSheetResult, BackupArchiveResult,
+  FlashcardItem, FlashcardSourceType, FlashcardDeckMode, FlashcardSubjectSheet, FormulaPracticeNumerical, CheatSheetResult, BackupArchiveResult,
   DocumentSyllabusLink, EmailSettings, TodayPlanEmailContent,
   CloudEmailSyncSettings, CloudEmailSyncResult, CloudEmailPingResult,
   LectureRow, CreateLectureInput, LectureDndStatus,
   LectureVideoAnalysisProgress, LectureVideoAnalysisResult,
   ExamHalvingPlanRequest, ExamHalvingPlanResult,
   AppUser, AuthSession, LicenseKeyRecord, AdminStats, UserRole, LicenseType,
+  VideoGenJobRecord, VideoGenJobDetail, NotebookLmAuthStatus,
+  SubjectStudyRoadmap, VideoFactoryProgressEvent,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -239,6 +241,16 @@ export interface MechStudyApi {
     updateGate(id: number, patch: Partial<GatePyq>): Promise<boolean>;
     deleteGate(id: number): Promise<boolean>;
     recordGateMistakes(attemptId: number, mistakes: any[]): Promise<number>;
+    submitGateAttempt(payload: {
+      attemptId?: number;
+      examType?: 'GATE_MAIN' | 'GATE_MOCK';
+      timeSpentSeconds: number;
+      score: number;
+      maxScore: number;
+      responsesJson?: string;
+      isTerminated?: boolean;
+      mistakes?: any[];
+    }): Promise<{ attemptId: number; mistakesRecorded: number }>;
     getGateMistakes(subjectName?: string, section?: string, reviewed?: number): Promise<GateMistakeRecord[]>;
     updateGateMistake(id: number, reviewed: number, notes?: string): Promise<boolean>;
     deleteGateMistake(id: number): Promise<boolean>;
@@ -248,6 +260,25 @@ export interface MechStudyApi {
     generateRtuPaper(subjectId: number, mode: 'END_SEM' | 'MT1' | 'MT2', selectedUnits?: number[]): Promise<ExamPaperRecord>;
     listRtuPapers(): Promise<ExamPaperRecord[]>;
     getGateCbtPaper(mode?: 'STRICT_CBT' | 'PRACTICE'): Promise<ExamPaperRecord>;
+  };
+  videoFactory: {
+    getSettings(): Promise<import('./types').VideoFactorySettings>;
+    updateSettings(patch: Partial<import('./types').VideoFactorySettings>): Promise<import('./types').VideoFactorySettings>;
+    checkAuth(): Promise<NotebookLmAuthStatus>;
+    openLoginWindow(): Promise<NotebookLmAuthStatus>;
+    createPlan(input: { subjectId: number; mode?: 'RTU' | 'GATE'; cooldownHours?: number; autoStart?: boolean }): Promise<VideoGenJobDetail>;
+    startOrResume(jobId: number, opts?: { forceResumeNow?: boolean; headless?: boolean }): Promise<VideoGenJobDetail>;
+    pause(jobId: number): Promise<VideoGenJobDetail>;
+    deleteJob(jobId: number): Promise<boolean>;
+    listJobs(filter?: { mode?: 'RTU' | 'GATE'; subjectId?: number }): Promise<VideoGenJobRecord[]>;
+    getJob(jobId: number): Promise<VideoGenJobDetail | null>;
+    getRoadmap(subjectId: number, mode?: 'RTU' | 'GATE'): Promise<SubjectStudyRoadmap>;
+    manualAttachVideo(itemId: number, filePath?: string): Promise<VideoGenJobDetail>;
+    openChunksFolder(jobId: number): Promise<boolean>;
+    openDownloadsFolder(): Promise<string>;
+    syncDownloadsFolder(): Promise<{ folder: string; scannedCount: number; importedCount: number; importedPaths: string[] }>;
+    syncReadyVideos(opts?: { jobId?: number; notebookUrl?: string; notebookName?: string }): Promise<import('./types').SyncReadyVideosResult>;
+    onProgress(cb: (ev: VideoFactoryProgressEvent) => void): Unsubscribe;
   };
   exam: {
     configs(): Promise<ExamConfig[]>;
@@ -264,7 +295,6 @@ export interface MechStudyApi {
   ai: {
     status(): Promise<AiEngineStatus>;
     testKey(apiKey: string, model?: string): Promise<{ ok: boolean; model?: string; error?: string }>;
-    startOllama(): Promise<{ started: boolean; error?: string; message: string }>;
     listModels(): Promise<AiModelInfo[]>;
     conversations(mode?: string): Promise<AiConversationSummary[]>;
     createConversation(title?: string, model?: string, mode?: string): Promise<AiConversationSummary>;
@@ -332,6 +362,7 @@ export interface MechStudyApi {
     delete(id: number): Promise<boolean>;
     analyzeVideo(filePath: string): Promise<LectureVideoAnalysisResult>;
     onAnalyzeProgress(cb: (progress: LectureVideoAnalysisProgress) => void): Unsubscribe;
+    onUpdated(cb: (info: { at: string; count?: number }) => void): Unsubscribe;
     setDnd(active: boolean): Promise<LectureDndStatus>;
     getDnd(): Promise<LectureDndStatus>;
   };

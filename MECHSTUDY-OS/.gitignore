@@ -14,8 +14,14 @@
 *.pptx
 *.djvu
 *.mobi
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi
 data/gate/*.pdf
 data/rtu/*.pdf
+Video/
 
 # ------------------------------------------------------------------------------
 # 2. Local Databases & User Caches (Data lives in %APPDATA%)
@@ -29,6 +35,8 @@ data/rtu/*.pdf
 backups/
 exports/
 scratch/
+nlm-chrome-profile/
+nlm-browser-profile/
 
 # ------------------------------------------------------------------------------
 # 3. AI Models & Large Weights
@@ -46,6 +54,8 @@ node_modules/
 out/
 dist/
 release/
+*.exe
+*.msi
 .test-build/
 .vite/
 coverage/

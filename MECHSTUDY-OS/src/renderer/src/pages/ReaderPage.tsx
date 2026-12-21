@@ -93,7 +93,6 @@ export function ReaderPage() {
   const docId = useApp(s => s.readerDocId);
   const initialPage = useApp(s => s.readerPage);
   const setAppPage = useApp(s => s.setPage);
-  const openQuickNote = useApp(s => s.openQuickNote);
   const toast = useApp(s => s.toast);
 
   /* Layout is application-level state — see store.ts and App.tsx. */
@@ -180,7 +179,6 @@ export function ReaderPage() {
   const [exportResult, setExportResult] = React.useState<ExportResult | null>(null);
   const [deleteAnn, setDeleteAnn] = React.useState<AnnotationRow | null>(null);
   const [isOcrRunning, setIsOcrRunning] = React.useState(false);
-  const [ocrProgress, setOcrProgress] = React.useState<{ page: number; total: number } | null>(null);
 
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const textRef = React.useRef<HTMLDivElement>(null);
@@ -881,7 +879,6 @@ export function ReaderPage() {
       toast(`Gemini OCR failed: ${err?.message || 'Error'}`, 'error');
     } finally {
       setIsOcrRunning(false);
-      setOcrProgress(null);
     }
   };
 
@@ -963,7 +960,6 @@ export function ReaderPage() {
   const zoomPct = Math.round((renderScale || 1) * 100);
 
   const selectedNoteObj = notes.find(n => n.id === selectedNote) ?? null;
-  const selectedAnnObj = anns.find(a => a.id === selectedAnn && a.type === 'textbox') ?? null;
   const pagePointer = (tool === 'select' || tool === 'eraser') ? 'none' : 'auto';
 
   const toolbarBelow = (b: Box) => b.y < 0.12
