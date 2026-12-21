@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { posix, win32 } from 'node:path';
 import type {
   LectureRow,
   SubjectRoadmapStep,
@@ -908,6 +908,13 @@ export function findCoveredExistingLectureForItem(
   return null;
 }
 
+function joinPreservingStyle(base: string, ...segments: string[]): string {
+  if (/^[a-zA-Z]:[\\/]/.test(base) || base.includes('\\')) {
+    return win32.join(base, ...segments);
+  }
+  return posix.join(base, ...segments);
+}
+
 /**
  * Resolve base directory where generated `.mp4` lecture videos should be organized.
  * Uses `<Downloads>/video` by default so Chrome CDP downloads and the background folder
@@ -930,13 +937,13 @@ export function resolveVideoOutputBaseDir(opts: {
 
   const root = String(opts.projectRootSetting || '').trim();
   if (root) {
-    const videosPlural = join(root, 'Videos');
+    const videosPlural = joinPreservingStyle(root, 'Videos');
     if (checkExists(videosPlural)) return videosPlural;
-    const videoSingular = join(root, 'Video');
+    const videoSingular = joinPreservingStyle(root, 'Video');
     if (checkExists(videoSingular)) return videoSingular;
   }
 
-  return join(opts.userDataPath, 'generated-lectures');
+  return joinPreservingStyle(opts.userDataPath, 'generated-lectures');
 }
 
 export const DEFAULT_VIDEO_FACTORY_SETTINGS: VideoFactorySettings = {

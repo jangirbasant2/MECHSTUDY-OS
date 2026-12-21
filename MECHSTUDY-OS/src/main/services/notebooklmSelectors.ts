@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { win32 } from 'node:path';
 
 /**
  * Isolated DOM locators, system browser discovery, and loopback CDP helpers for NotebookLM Studio.
@@ -33,11 +33,11 @@ export function detectSystemChromiumBinary(
   const localApp = env.LOCALAPPDATA || '';
 
   const candidates: SystemBrowserInfo[] = [
-    { browser: 'chrome', executablePath: join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe') },
-    { browser: 'chrome', executablePath: join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe') },
-    ...(localApp ? [{ browser: 'chrome' as const, executablePath: join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') }] : []),
-    { browser: 'edge', executablePath: join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe') },
-    { browser: 'edge', executablePath: join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe') },
+    { browser: 'chrome', executablePath: win32.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe') },
+    { browser: 'chrome', executablePath: win32.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe') },
+    ...(localApp ? [{ browser: 'chrome' as const, executablePath: win32.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') }] : []),
+    { browser: 'edge', executablePath: win32.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe') },
+    { browser: 'edge', executablePath: win32.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe') },
   ];
 
   for (const cand of candidates) {

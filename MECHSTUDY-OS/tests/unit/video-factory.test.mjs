@@ -341,6 +341,24 @@ test('Generated lecture filename and app Video folder destination resolver follo
     }),
     'C:\\Users\\Student\\AppData\\Roaming\\MECHSTUDY OS\\generated-lectures',
   );
+
+  // POSIX paths preserve forward slashes cleanly on both Windows and Linux test runners
+  assert.equal(
+    resolveVideoOutputBaseDir({
+      projectRootSetting: '/home/student/Study',
+      userDataPath: '/home/student/.config/mechstudy-os',
+      pathExists: (p) => p === '/home/student/Study/Video',
+    }),
+    '/home/student/Study/Video',
+  );
+  assert.equal(
+    resolveVideoOutputBaseDir({
+      projectRootSetting: '/home/student/Study',
+      userDataPath: '/home/student/.config/mechstudy-os',
+      pathExists: () => false,
+    }),
+    '/home/student/.config/mechstudy-os/generated-lectures',
+  );
 });
 
 test('Downloads\\video watcher rejects temp Chrome files and matches queue items + subjects accurately', () => {

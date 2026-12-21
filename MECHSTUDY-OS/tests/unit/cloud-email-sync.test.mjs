@@ -93,8 +93,8 @@ test('appendAppliedOpId deduplicates IDs and bounds history length, while genera
 
 test('appsScriptTemplate.ts matches apps-script/Code.gs and enforces sender allowlist + SYNC_TOKEN check', () => {
   const filePath = join(process.cwd(), 'apps-script', 'Code.gs');
-  const onDisk = readFileSync(filePath, 'utf8');
-  assert.equal(APPS_SCRIPT_CODE, onDisk);
+  const onDisk = readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(APPS_SCRIPT_CODE.replace(/\r\n/g, '\n'), onDisk);
   assert.ok(onDisk.includes('safeEqual_'), 'Apps Script must verify SYNC_TOKEN with constant-time compare');
   assert.ok(onDisk.includes("getProp_('STUDENT_EMAIL')"), 'Apps Script must enforce STUDENT_EMAIL sender allowlist');
   assert.ok(onDisk.includes('isExcludedSubject_'), 'Apps Script must exclude Technical Communication');
