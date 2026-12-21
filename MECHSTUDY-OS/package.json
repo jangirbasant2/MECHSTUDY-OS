@@ -4,7 +4,12 @@
   "productName": "MECHSTUDY OS",
   "private": true,
   "description": "MECHSTUDY OS - RTU + GATE Mechanical Engineering study workspace",
-  "author": "Basant Jangir",
+  "homepage": "https://github.com/jangirbasant2/MECHSTUDY-OS",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jangirbasant2/MECHSTUDY-OS.git"
+  },
+  "author": "Basant Jangir <jangirbasant2@users.noreply.github.com>",
   "license": "MIT",
   "main": "./out/main/index.js",
   "scripts": {
@@ -125,7 +130,7 @@
           ]
         }
       ],
-      "maintainer": "Basant Jangir",
+      "maintainer": "Basant Jangir <jangirbasant2@users.noreply.github.com>",
       "synopsis": "RTU + GATE Mechanical Engineering Study Workspace",
       "description": "MECHSTUDY OS - RTU Kota B.Tech & GATE Mechanical Engineering preparation desktop workspace with interactive formulas, PYQ bank, flashcards, and Google AI Studio integration."
     },
