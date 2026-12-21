@@ -59,7 +59,7 @@ for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
 
   const ok = run(
     'npx',
-    ['electron-builder', '--win', '--x64', `-c.directories.output=${tempReleaseDir}`],
+    ['electron-builder', '--win', '--x64', '--publish', 'never', `-c.directories.output=${tempReleaseDir}`],
     `electron-builder (attempt ${attempt}/${MAX_ATTEMPTS})`
   );
 
