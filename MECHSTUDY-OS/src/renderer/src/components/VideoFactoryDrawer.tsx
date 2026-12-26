@@ -1,14 +1,16 @@
 import React from 'react';
 import {
   AlertTriangle, Archive, Check, CheckCircle2, Clock, Copy, Download, ExternalLink, Film,
-  FolderOpen, Loader2, Pause, Play, RefreshCw, Settings, Sparkles, Trash2, Upload, X,
+  FolderOpen, Loader2, Pause, Play, Plus, RefreshCw, Settings, Sparkles, Trash2, Upload, Users, X, Zap,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
 import type {
+  NlmAccountRecord,
   NotebookLmAuthStatus,
   SubjectStudyRoadmap,
   TreeSubject,
+  VideoFactoryPacingMode,
   VideoFactoryProgressEvent,
   VideoFactorySettings,
   VideoGenJobDetail,
@@ -62,6 +64,7 @@ export function VideoFactoryDrawer({
   const [cooldownHours, setCooldownHours] = React.useState<number>(5);
   const [vfSettings, setVfSettings] = React.useState<VideoFactorySettings>({
     format: 'explainer',
+    pacingMode: 'sprint',
     cooldownHours: 5,
     historyLimit: 5,
     autoSweep: true,
@@ -70,6 +73,7 @@ export function VideoFactoryDrawer({
   const [activeTab, setActiveTab] = React.useState<'queue' | 'history' | 'roadmap' | 'assist'>('queue');
 
   const [authStatus, setAuthStatus] = React.useState<NotebookLmAuthStatus | null>(null);
+  const [accounts, setAccounts] = React.useState<NlmAccountRecord[]>([]);
   const [jobs, setJobs] = React.useState<VideoGenJobRecord[]>([]);
   const [activeJobId, setActiveJobId] = React.useState<number | null>(null);
   const [jobDetail, setJobDetail] = React.useState<VideoGenJobDetail | null>(null);
@@ -79,6 +83,8 @@ export function VideoFactoryDrawer({
   const [liveProgress, setLiveProgress] = React.useState<VideoFactoryProgressEvent | null>(null);
 
   const [planning, setPlanning] = React.useState(false);
+  const [batchPlanning, setBatchPlanning] = React.useState(false);
+  const [accountActionId, setAccountActionId] = React.useState<number | 'add' | null>(null);
   const [sweeping, setSweeping] = React.useState(false);
   const [copiedId, setCopiedId] = React.useState<number | null>(null);
   const [expandedPromptId, setExpandedPromptId] = React.useState<number | null>(null);
@@ -95,12 +101,14 @@ export function VideoFactoryDrawer({
 
   const refreshState = React.useCallback(async (preferredJobId?: number | null, opts?: { skipAuth?: boolean }) => {
     try {
-      const [auth, jobList, fetchedSettings] = await Promise.all([
+      const [auth, accList, jobList, fetchedSettings] = await Promise.all([
         opts?.skipAuth ? Promise.resolve(null) : api.videoFactory.checkAuth(),
+        api.videoFactory.listAccounts().catch(() => []),
         api.videoFactory.listJobs({ mode }),
         api.videoFactory.getSettings().catch(() => null),
       ]);
       if (auth) setAuthStatus(auth);
+      if (accList) setAccounts(accList);
       if (fetchedSettings) {
         setVfSettings(fetchedSettings);
         if (!cooldownInitRef.current) {
@@ -198,6 +206,7 @@ export function VideoFactoryDrawer({
         subjectId: selectedSubId,
         mode,
         cooldownHours,
+        pacingMode: vfSettings.pacingMode,
         autoStart,
       });
       setActiveJobId(detail.job.id);
@@ -206,14 +215,85 @@ export function VideoFactoryDrawer({
       setActiveTab('queue');
       toast(
         autoStart
-          ? `Planned ${detail.items.length} videos for ${detail.job.subject_name} and launched NotebookLM Studio!`
-          : `Planned ${detail.items.length} focused videos for ${detail.job.subject_name} (100% syllabus coverage).`,
+          ? `Planned ${detail.items.length} ${vfSettings.pacingMode === 'sprint' ? 'Exam-Sprint' : 'Granular'} videos for ${detail.job.subject_name} and launched NotebookLM Studio!`
+          : `Planned ${detail.items.length} videos for ${detail.job.subject_name} (100% syllabus coverage).`,
         'success',
       );
     } catch (e: any) {
       toast(e?.message || 'Failed to plan lecture videos', 'error');
     } finally {
       setPlanning(false);
+    }
+  };
+
+  const handleCreateSem3Batch = async () => {
+    setBatchPlanning(true);
+    try {
+      const res = await api.videoFactory.createSem3BatchPlan({
+        cooldownHours,
+        pacingMode: vfSettings.pacingMode,
+        autoStart: true,
+      });
+      const firstId = res.jobs[0]?.id ?? null;
+      await refreshState(firstId);
+      setActiveTab('queue');
+      const readyCount = accounts.filter(a => a.status === 'ready' || a.status === 'busy').length || 1;
+      toast(
+        `Queued ${res.jobs.length} Sem 3 Theory Subject(s) across ${readyCount} account(s)${res.resumedExistingCount ? ` (adopted ${res.resumedExistingCount} in-progress job)` : ''}. Technical Communication & labs excluded.`,
+        'success',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Failed to queue Sem 3 batch', 'error');
+    } finally {
+      setBatchPlanning(false);
+    }
+  };
+
+  const handleAddSecondAccount = async () => {
+    setAccountActionId('add');
+    try {
+      const acc = await api.videoFactory.addAccount();
+      setAccounts(prev => [...prev.filter(x => x.id !== acc.id), acc]);
+      toast(
+        acc.status === 'ready'
+          ? `${acc.label} connected & ready!`
+          : `Opened ${acc.label} on 127.0.0.1:${acc.cdp_port} — sign in once with your second Google email.`,
+        'info',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Could not add Google account', 'error');
+    } finally {
+      setAccountActionId(null);
+    }
+  };
+
+  const handleOpenOrVerifyAccount = async (acc: NlmAccountRecord) => {
+    setAccountActionId(acc.id);
+    try {
+      const updated = acc.status === 'signed_out'
+        ? await api.videoFactory.openAccountLogin(acc.id)
+        : await api.videoFactory.checkAccountAuth(acc.id);
+      setAccounts(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      toast(
+        updated.status === 'ready'
+          ? `${updated.label} is ready!`
+          : `Opened ${updated.label} (${updated.cdp_port}) — finish signing in with Google.`,
+        updated.status === 'ready' ? 'success' : 'info',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Account check failed', 'error');
+    } finally {
+      setAccountActionId(null);
+    }
+  };
+
+  const handleChangePacingMode = async (pacingMode: VideoFactoryPacingMode) => {
+    setVfSettings(prev => ({ ...prev, pacingMode }));
+    try {
+      const saved = await api.videoFactory.updateSettings({ pacingMode });
+      setVfSettings(saved);
+    } catch {
+      // non-fatal optimistic state
     }
   };
 
@@ -421,11 +501,21 @@ export function VideoFactoryDrawer({
               <button
                 type="button"
                 className="btn btn-xs btn-secondary gap-1"
+                disabled={accountActionId === 'add'}
+                onClick={() => void handleAddSecondAccount()}
+                data-testid="drawer-add-account-btn"
+              >
+                {accountActionId === 'add' ? <Loader2 size={11} className="animate-spin" /> : <Plus size={12} />}
+                Add Account
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary gap-1"
                 onClick={() => void handleConnectNotebookLm()}
                 data-testid="nlm-signin-btn"
               >
                 <ExternalLink size={12} />
-                {authStatus?.signedIn ? 'Open NotebookLM in Chrome/Edge' : 'Sign in to NotebookLM'}
+                {authStatus?.signedIn ? 'Open Primary Chrome' : 'Sign in to NotebookLM'}
               </button>
               <button type="button" className="btn btn-xs btn-ghost gap-1" onClick={() => void refreshState()}>
                 <RefreshCw size={12} /> Refresh
@@ -433,9 +523,41 @@ export function VideoFactoryDrawer({
             </div>
           </div>
 
+          {/* Multi-Account Pool Status Strip */}
+          {accounts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]" data-testid="drawer-accounts-strip">
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-muted)] mr-1">
+                <Users size={11} /> Pool ({accounts.filter(a => a.status === 'ready' || a.status === 'busy').length}/{accounts.length} ready):
+              </span>
+              {accounts.map(acc => (
+                <button
+                  key={acc.id}
+                  type="button"
+                  disabled={accountActionId === acc.id}
+                  onClick={() => void handleOpenOrVerifyAccount(acc)}
+                  title={`Click to ${acc.status === 'signed_out' ? 'open Chrome sign-in' : 'verify status'} (${acc.profile_dir})`}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 transition-colors ${
+                    acc.status === 'ready'
+                      ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                      : acc.status === 'busy'
+                      ? 'border-purple-500/40 bg-purple-500/15 text-purple-300'
+                      : acc.status === 'rate_limited'
+                      ? 'border-amber-500/35 bg-amber-500/12 text-amber-300'
+                      : 'border-sky-500/35 bg-sky-500/12 text-sky-300'
+                  }`}
+                  data-testid={`drawer-account-chip-${acc.id}`}
+                >
+                  <span className="font-semibold">{acc.label}</span>
+                  <span className="font-mono opacity-80">:{acc.cdp_port}</span>
+                  <span>· {acc.status.replace('_', ' ')}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Launcher Controls */}
           <div className="flex flex-wrap items-end gap-2.5">
-            <div className="min-w-[240px] flex-1">
+            <div className="min-w-[210px] flex-1">
               <label className="mb-1 block text-[10.5px] font-semibold text-[var(--color-muted)]">
                 Target Syllabus Subject (Tech Comm Excluded)
               </label>
@@ -450,6 +572,40 @@ export function VideoFactoryDrawer({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="w-44">
+              <label className="mb-1 block text-[10.5px] font-semibold text-[var(--color-muted)]">
+                Pacing Mode
+              </label>
+              <div
+                className="flex rounded-lg border p-0.5 text-[11px]"
+                style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                data-testid="drawer-pacing-toggle"
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleChangePacingMode('sprint')}
+                  className={`flex-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+                    vfSettings.pacingMode === 'sprint' ? 'bg-purple-600 text-white' : 'text-[var(--color-muted)]'
+                  }`}
+                  title="2–3 Explainer videos/unit (~12–15/subject)"
+                  data-testid="drawer-pacing-sprint"
+                >
+                  Sprint
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleChangePacingMode('deep')}
+                  className={`flex-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+                    vfSettings.pacingMode === 'deep' ? 'bg-purple-600 text-white' : 'text-[var(--color-muted)]'
+                  }`}
+                  title="1 video per sub-topic (~25–38/subject)"
+                  data-testid="drawer-pacing-deep"
+                >
+                  Deep
+                </button>
+              </div>
             </div>
 
             <div className="w-28">
@@ -522,13 +678,32 @@ export function VideoFactoryDrawer({
             <button
               type="button"
               className="btn btn-sm btn-primary gap-1.5"
-              disabled={planning || !selectedSubId}
+              disabled={planning || batchPlanning || !selectedSubId}
               onClick={() => void handleCreatePlan(true)}
               data-testid="generate-videos-1click-btn"
             >
               {planning ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
               Generate Videos
             </button>
+
+            {mode === 'RTU' && (
+              <button
+                type="button"
+                className="btn btn-sm gap-1.5 font-semibold"
+                style={{
+                  background: 'color-mix(in srgb, #10b981 20%, transparent)',
+                  borderColor: 'color-mix(in srgb, #10b981 45%, transparent)',
+                  color: '#6ee7b7',
+                }}
+                disabled={planning || batchPlanning}
+                onClick={() => void handleCreateSem3Batch()}
+                title="Queue all 6 Sem 3 Theory subjects sequentially across all ready Google accounts (resuming Material Science & excluding Tech Comm)"
+                data-testid="generate-all-sem3-btn"
+              >
+                {batchPlanning ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />}
+                Generate All Sem 3 Theory Subjects
+              </button>
+            )}
           </div>
         </div>
 
@@ -715,10 +890,15 @@ export function VideoFactoryDrawer({
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="rounded bg-purple-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-purple-300">
-                                #{item.sort_order} · Unit {item.unit_number ?? 1}
+                                U{item.unit_number ?? 1} · Step {String(item.lesson_order || item.sort_order).padStart(2, '0')}
                               </span>
+                              {(item.generated_by_label || item.claimed_by_label) && (
+                                <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                                  {item.generated_by_label || item.claimed_by_label}
+                                </span>
+                              )}
                               <span className="text-xs font-bold text-[var(--color-text)] truncate">
                                 {item.video_title}
                               </span>

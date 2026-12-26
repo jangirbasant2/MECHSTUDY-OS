@@ -89,11 +89,12 @@ export function FormulasPage() {
   const handleExportCheatSheet = async () => {
     setExportingCheatSheet(true);
     try {
-      const defaultName = `MECHSTUDY_${activeExamMode}_Exam_Eve_CheatSheet.pdf`;
+      const cleanSubj = selectedSubject === 'All Subjects' ? 'All_Subjects' : selectedSubject.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const defaultName = `MECHSTUDY_${activeExamMode}_${cleanSubj}_LastNight_CheatSheet.pdf`;
       const savePath = await api.cheatSheet.pickSavePath(defaultName);
       if (!savePath) return;
 
-      const formulasToExport = filteredFormulas.slice(0, 30).map(f => ({
+      const formulasToExport = filteredFormulas.slice(0, 24).map(f => ({
         title: f.title,
         topic: f.topic,
         latex: f.latex,
@@ -101,13 +102,19 @@ export function FormulasPage() {
       }));
 
       const res = await api.cheatSheet.compile({
-        title: `${activeExamMode === 'RTU' ? 'RTU Kota B.Tech III-Sem' : 'GATE Mechanical'} Exam-Eve Rapid Revision Cheat-Sheet`,
+        title: `${activeExamMode === 'RTU' ? `RTU Sem ${selectedSemester}` : 'GATE Mechanical'}${selectedSubject !== 'All Subjects' ? ` — ${selectedSubject}` : ''} Last-Night Cheat Sheet`,
         examTrack: activeExamMode === 'RTU' ? 'RTU' : 'GATE',
+        subjectName: selectedSubject === 'All Subjects' ? undefined : selectedSubject,
+        semester: activeExamMode === 'RTU' ? selectedSemester : undefined,
+        includePredictedTopics: true,
         formulas: formulasToExport,
         outPath: savePath,
       });
 
-      toast(`Exported Exam-Eve Cheat Sheet (${res.pages} pages, ${res.formulaCount} formulas, ${res.mistakeCount} pitfalls)!`, 'success');
+      toast(
+        `Compiled Last-Night Cheat Sheet (${res.pages} pages: ${res.formulaCount} formulas, ${res.topicCount} Tier-1 topics, ${res.mistakeCount} mistake traps)!`,
+        'success',
+      );
     } catch (err: any) {
       toast(`Failed to export cheat-sheet: ${err?.message}`, 'error');
     } finally {
@@ -223,10 +230,11 @@ export function FormulasPage() {
             className="btn btn-sm btn-secondary gap-1.5 text-xs"
             disabled={exportingCheatSheet}
             onClick={handleExportCheatSheet}
-            title="Compile printable Exam-Eve Summary PDF"
+            title="Compile compact 2-4 page print-ready Last-Night Cheat Sheet merging Formula Vault, Tier-1 >=90% PYQ topics, and Mistake traps"
+            data-testid="compile-last-night-cheatsheet-btn"
           >
             {exportingCheatSheet ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
-            <span>Export Cheat Sheet (PDF)</span>
+            <span>Compile Last-Night Exam Cheat Sheet (PDF)</span>
           </button>
           <button
             className="btn btn-sm btn-secondary gap-1.5 text-xs"

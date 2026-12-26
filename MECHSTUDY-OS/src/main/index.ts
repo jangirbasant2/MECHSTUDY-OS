@@ -24,9 +24,11 @@ import { indexAllTextLayers } from './services/indexer';
 import { getLectureById } from './services/lectures';
 import { serveLectureVideoRequest } from './services/lecturesHelpers';
 import { restoreOsDndOnQuit } from './services/dnd';
+import { serveSafeImageProtocolRequest } from './services/flashcardsHelpers';
 import { startVideoFactoryScheduler, stopVideoFactoryScheduler } from './services/videoFactory';
 import { disconnectNotebookLmCdp } from './services/notebooklmAutomation';
 import { startVideoFolderWatcher, stopVideoFolderWatcher } from './services/videoFolderWatcher';
+import { stopSparkVoiceSession } from './services/ai/sparkVoice';
 
 app.setName('MECHSTUDY OS');
 app.setAppUserModelId('com.mechstudy.os');
@@ -268,7 +270,7 @@ function applyContentSecurityPolicy(): void {
     "worker-src 'self' blob:",
     // Inline styles are used for dynamic PDF geometry (zoom, annotation boxes).
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: mechstudy:",
     "font-src 'self' data:",
     "media-src 'self' mechstudy:",
     "connect-src 'self' mechstudy: data: blob:",
@@ -295,6 +297,20 @@ function registerPdfProtocol(): void {
       const url = new URL(request.url);
       if (url.hostname === 'video') {
         return await serveLectureVideoRequest(request, (id) => getLectureById(id));
+      }
+      if (url.hostname === 'flashcard-diagram') {
+        return await serveSafeImageProtocolRequest(
+          request,
+          join(app.getPath('userData'), 'flashcard-diagrams'),
+          'flashcard-diagram',
+        );
+      }
+      if (url.hostname === 'pyq-figure') {
+        return await serveSafeImageProtocolRequest(
+          request,
+          join(app.getPath('userData'), 'pyq-figures'),
+          'pyq-figure',
+        );
       }
       if (url.hostname !== 'doc') {
         return new Response('Not found', { status: 404 });
@@ -414,6 +430,7 @@ app.on('before-quit', (e) => {
   stopReminderScheduler();
   stopVideoFactoryScheduler();
   stopVideoFolderWatcher();
+  void stopSparkVoiceSession().catch(() => {});
   void disconnectNotebookLmCdp().catch(() => {});
   restoreOsDndOnQuit();
   destroyOcrWindow();

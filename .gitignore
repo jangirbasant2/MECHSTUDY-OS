@@ -32,7 +32,9 @@ Video/
 *.mov
 *.avi
 nlm-chrome-profile/
+nlm-chrome-profile*/
 nlm-browser-profile/
+nlm-browser-profile*/
 
 # ------------------------------------------------------------------------------
 # 2. Local Databases & User Caches (Personal data in %APPDATA%)

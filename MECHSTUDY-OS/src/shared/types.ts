@@ -228,10 +228,45 @@ export interface TaskRow {
   topic_id: number | null; exam_target: string; planned_date: string | null;
   priority: string; est_minutes: number; status: string; notes: string | null;
   document_id: number | null; page: number | null; recurrence: string | null;
+  lecture_id?: number | null; task_kind?: string | null;
   created_at: string; completed_at: string | null;
   subject_name?: string | null; subject_code?: string | null;
   unit_title?: string | null; topic_title?: string | null;
-  document_filename?: string | null;
+  document_filename?: string | null; lecture_title?: string | null;
+}
+
+export interface SubjectExamDateRecord {
+  subjectId: number;
+  subjectCode: string | null;
+  subjectName: string;
+  semester: number | null;
+  credits: number | null;
+  examDate: string | null;
+  examTime: string;
+  daysLeft: number | null;
+  totalLectures: number;
+  watchedLectures: number;
+  totalTopics: number;
+  completedTopics: number;
+  unresolvedMistakes: number;
+  readinessPercent: number;
+}
+
+export interface SemExamPlanOptions {
+  examMode?: 'RTU' | 'GATE';
+  semester?: number;
+  dailyMinutes?: number;
+  replacePendingAutoPlan?: boolean;
+}
+
+export interface SemExamPlanResult {
+  examMode: 'RTU' | 'GATE';
+  semester: number | null;
+  tasksCreated: number;
+  todayTasksCreated: number;
+  totalEstimatedMinutes: number;
+  subjectsCovered: number;
+  earliestExamDate: string | null;
 }
 
 export interface SessionRow {
@@ -586,6 +621,10 @@ export interface AiEngineStatus {
   version: string | null;
   activeModel: string;
   availableModelsCount: number;
+  provider?: 'openrouter' | 'google-ai-studio';
+  openrouterConnected?: boolean;
+  openrouterModel?: string;
+  geminiConnected?: boolean;
   error?: string;
 }
 
@@ -697,10 +736,30 @@ export interface AiStreamChunk {
   error?: string;
 }
 
+export type WhiteboardTeachingPreset = 'bkp_gp_hybrid' | 'pure_gate' | 'custom';
+
+export const DEFAULT_BKP_GP_TEACHING_STYLE = `BKP + GP Sir Hybrid Teaching Style (Visual Intuition + GATE Rigor):
+1. BKP Physical Intuition First (Hinglish -> Exam English): Start every new concept in friendly conversational Hinglish paired with an incremental from-scratch apparatus/stick-figure sketch (skeleton -> symbols with pronunciation cues like "ye v nahi, nu hai" -> formula box). Then write the crisp exam-ready English definition ("Ab isi baat ko exam-ready English mein dekho..."). End multi-case topics with a 2x2 comparison grid and use erase_region for in-place rearrangements.
+2. GP Sir Question-First & Zero-Skip Math: For Engineering Maths & numericals, briefly contrast methods (Method A vs B) in 1-2 sheets, then teach through complete worked PYQs. Always perform a mandatory Applicability Pre-Check (diagonal dominance, linearity, boundary conditions, steady-state) before applying formulas.
+3. Zero Skipped Steps & Strict SI Discipline: Underline/read every given value, convert all units explicitly to base SI (mm -> m, cm -> m, kPa -> Pa, MPa -> N/m^2, deg C -> K, rpm -> rad/s), show every single algebraic/iterative step with circle_and_link tracing values, and warn on calculator radian/degree and sign traps.
+4. Pause & Back-Substitution Check: Pause via pause_for_student after writing PYQ problem statements, and finish numericals with an independent Back-Substitution / Dimensional Check step.`;
+
+export const PURE_GATE_TEACHING_STYLE = `GATE Mechanical & Engineering Mathematics Professor Style:
+1. Physical Intuition First: Always sketch the real physical apparatus/geometry (piston-cylinder, beam supports, control volume, FBD, coordinate axes, Mohr's circle) from scratch before introducing formulas.
+2. Zero Skipped Algebra: Show every single algebraic step, derivative, integral, and boundary condition while explaining WHY each mathematical step is taken.
+3. Exam Traps & Sign Conventions: Call out common 2-mark RTU/GATE sign-convention mistakes, applicability preconditions, and limiting cases explicitly on the board.
+4. Strict SI Discipline & Back-Check: Convert all inputs explicitly (mm -> m, kPa -> Pa, MPa -> N/m^2, deg C -> K, rpm -> rad/s) before substituting values and conclude with a dimensional/back-substitution verification.`;
+
+export const DEFAULT_WHITEBOARD_TEACHING_STYLE = DEFAULT_BKP_GP_TEACHING_STYLE;
+
 export interface AiSettings {
-  apiKey: string;       // Google AI Studio API key
-  selectedModel: string;// 'gemini-2.5-flash' | 'gemini-2.5-flash-lite' | 'gemini-3.8-flash'
-  autoOcr: boolean;     // Automatically run OCR on scanned pages lacking text layer
+  apiKey: string;                  // Google AI Studio API key (Spark Live Voice 'Leda' + Vision/OCR/Video)
+  selectedModel: string;           // Gemini model for Voice / Vision / OCR / PYQ
+  openrouterApiKey?: string;       // OpenRouter API key (AI Tutor, Verified Solver & Whiteboard Planner)
+  openrouterModel?: string;        // e.g. 'openrouter/free' | 'anthropic/claude-sonnet-4.6' | custom slug
+  whiteboardTeachingPreset?: WhiteboardTeachingPreset;
+  whiteboardTeachingStyle?: string;// Customizable BKP+GP Hybrid / GATE / Custom professor style prompt
+  autoOcr: boolean;                // Automatically run OCR on scanned pages lacking text layer
   temperature: number;
   contextLength?: number;
   maxTokens: number;
@@ -960,6 +1019,8 @@ export interface FlashcardItem {
   exam_type?: 'RTU' | 'GATE' | string;
   semester?: number | null;
   unit_number?: number | null;
+  diagram_path?: string | null;
+  diagram_side?: 'front' | 'back' | string | null;
   interval_days: number;
   ease_factor: number;
   repetitions: number;
@@ -1112,6 +1173,7 @@ export interface LectureRow {
   duration_sec: number;
   last_position_sec: number;
   is_watched: number;
+  lesson_order?: number;
   created_at: string;
   subject_name?: string | null;
   subject_code?: string | null;
@@ -1129,6 +1191,7 @@ export interface CreateLectureInput {
   chapterName?: string;
   title?: string;
   topicSummary?: string | null;
+  lessonOrder?: number;
   filePath: string;
 }
 
@@ -1245,9 +1308,27 @@ export interface AdminStats {
 /* ---------------- Auto-Lecture Video Factory (Gemini + NotebookLM) ---------------- */
 
 export type VideoFactoryFormat = 'explainer' | 'cinematic' | 'short';
+export type VideoFactoryPacingMode = 'sprint' | 'deep';
+export type NlmAccountStatus = 'ready' | 'busy' | 'rate_limited' | 'signed_out';
+
+export interface NlmAccountRecord {
+  id: number;
+  label: string;
+  profile_dir: string;
+  cdp_port: number;
+  status: NlmAccountStatus;
+  retry_after_ts: string | null;
+  last_error: string | null;
+  is_primary: boolean;
+  system_browser?: 'chrome' | 'edge' | null;
+  window_open?: boolean;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface VideoFactorySettings {
   format: VideoFactoryFormat;
+  pacingMode: VideoFactoryPacingMode;
   cooldownHours: number;
   historyLimit: number;
   autoSweep: boolean;
@@ -1255,6 +1336,7 @@ export interface VideoFactorySettings {
 
 export type VideoGenJobStatus =
   | 'planning'
+  | 'queued'
   | 'running'
   | 'rate_limited'
   | 'paused'
@@ -1296,6 +1378,7 @@ export interface VideoGenItemRecord {
   id: number;
   job_id: number;
   sort_order: number;
+  lesson_order?: number;
   unit_id: number | null;
   unit_number: number | null;
   unit_title: string;
@@ -1310,6 +1393,10 @@ export interface VideoGenItemRecord {
   output_path: string | null;
   lecture_id: number | null;
   nlm_artifact_signature?: string | null;
+  claimed_by_account_id?: number | null;
+  generated_by_account_id?: number | null;
+  claimed_by_label?: string | null;
+  generated_by_label?: string | null;
   error_message: string | null;
   attempts: number;
   created_at: string;
@@ -1328,6 +1415,8 @@ export interface VideoGenJobRecord {
   source_docs: VideoGenSourceDoc[];
   chunk_files: VideoGenChunkInfo[];
   status: VideoGenJobStatus;
+  pacing_mode?: VideoFactoryPacingMode;
+  batch_group_id?: string | null;
   total_items: number;
   completed_items: number;
   cooldown_hours: number;
@@ -1382,6 +1471,8 @@ export interface SubjectStudyRoadmap {
 export interface VideoFactoryProgressEvent {
   jobId: number;
   itemId?: number;
+  accountId?: number;
+  accountLabel?: string;
   status: VideoGenJobStatus;
   stage: string;
   message: string;
@@ -1415,6 +1506,332 @@ export interface SyncReadyVideosResult {
   importedPaths: string[];
   items: SyncReadyVideosItemResult[];
 }
+
+/* ---------- Phase 1: Interactive AI Whiteboard Tutor ---------- */
+
+export interface WhiteboardBoardBlock {
+  kind: 'heading' | 'katex' | 'note' | 'example_step';
+  label?: string;
+  content: string;
+}
+
+export interface WhiteboardSvgDiagram {
+  caption: string;
+  svg: string;
+  callouts?: Array<{ label: string; highlightId?: string }>;
+}
+
+export interface WhiteboardCheckpoint {
+  question: string;
+  options?: string[];
+  answer: string;
+  explanation: string;
+}
+
+export interface WhiteboardStep {
+  id: number;
+  title: string;
+  narration: string;
+  boardBlocks: WhiteboardBoardBlock[];
+  svgDiagram?: WhiteboardSvgDiagram | null;
+  checkpoint?: WhiteboardCheckpoint | null;
+}
+
+export interface WhiteboardLessonPayload {
+  title: string;
+  subjectName: string;
+  unitNumber?: number | null;
+  topicTitle: string;
+  sourceDoc?: {
+    documentId: number;
+    filename: string;
+    pages: number[];
+  } | null;
+  steps: WhiteboardStep[];
+  segments?: import('./whiteboardCommands').WhiteboardPencilSegment[];
+  closingPyq?: {
+    question: string;
+    sourceHint?: string;
+    marks?: number;
+    solution: string;
+  } | null;
+  unitPlan?: {
+    totalModules: number;
+    loadedModules: number;
+    topicTitles: string[];
+    completeUnitMode?: boolean;
+  };
+}
+
+export interface WhiteboardLessonRecord {
+  id: number;
+  mode: 'RTU' | 'GATE';
+  semester: number | null;
+  subject_id: number | null;
+  subject_name: string;
+  unit_number: number | null;
+  topic_title: string;
+  document_id: number | null;
+  source_filename: string | null;
+  title: string;
+  lesson: WhiteboardLessonPayload;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WhiteboardGenerateRequest {
+  mode?: 'RTU' | 'GATE';
+  semester?: number | null;
+  subjectId?: number | null;
+  subjectName?: string;
+  unitNumber?: number | null;
+  topicTitle: string;
+  documentId?: number | null;
+  tutorLevel?: 'beginner' | 'university' | 'gate' | 'advanced';
+  completeUnit?: boolean;
+  moduleIndex?: number;
+  topicTitles?: string[];
+  existingLessonId?: number;
+  preset?: WhiteboardTeachingPreset;
+}
+
+export interface WhiteboardDoubtRequest {
+  lessonId?: number;
+  topicTitle: string;
+  subjectName: string;
+  stepTitle: string;
+  stepNarration: string;
+  doubt: string;
+  documentId?: number | null;
+}
+
+export interface WhiteboardDoubtResponse {
+  answer: string;
+  spokenSummary: string;
+  katexFormula?: string | null;
+  commands?: import('./whiteboardCommands').WhiteboardPencilCommand[];
+  resumeSuggested?: boolean;
+}
+
+export interface SparkVoiceEvent {
+  type: 'status' | 'audio' | 'interrupted' | 'inputTranscript' | 'outputTranscript' | 'doubtCommands' | 'turnComplete' | 'error';
+  status?: 'disconnected' | 'connecting' | 'ready' | 'listening' | 'speaking' | 'error';
+  pcmBase64?: string;
+  sampleRate?: number;
+  text?: string;
+  commands?: import('./whiteboardCommands').WhiteboardPencilCommand[];
+  resumeSuggested?: boolean;
+  error?: string;
+}
+
+/* ---------- Phase 2: PYQ-Powered Exam Predictor ---------- */
+
+export type PredictionTier = 'TIER_1' | 'TIER_2' | 'TIER_3';
+export type PredictedTierMix = 'safe_pass' | 'balanced' | 'full_score';
+export type PredictorPattern = 'RTU_END_SEM' | 'RTU_MT1' | 'RTU_MT2' | 'GATE_SECTIONAL' | 'GATE_FULL_SIM';
+
+export interface PredictedQuestionItem {
+  number: string;
+  questionText: string;
+  type: 'MCQ' | 'MSQ' | 'NAT' | 'THEORY' | 'DERIVATION' | 'NUMERICAL';
+  options?: string[];
+  answerKey?: string | null;
+  marks: number;
+  unitNumber?: number | null;
+  topicTitle?: string | null;
+  part?: string;
+  probabilityScore: number; // 0-99
+  tier: PredictionTier;
+  appearances: number;
+  years?: number[];
+  mistakeBoosted?: boolean;
+  reasons: string[];
+  solution: string;
+}
+
+export interface PredictedTopicSummary {
+  topicTitle: string;
+  unitNumber: number | null;
+  probabilityScore: number;
+  tier: PredictionTier;
+  appearances: number;
+  years: number[];
+  mistakeCount: number;
+  reasons: string[];
+}
+
+export interface PredictedMockPaper {
+  paperId: number;
+  examMode: 'RTU' | 'GATE';
+  pattern: PredictorPattern;
+  tierMix: PredictedTierMix;
+  subjectId: number | null;
+  subjectName: string;
+  title: string;
+  durationMinutes: number;
+  totalMarks: number;
+  source: 'pyq_hybrid' | 'gemini_enriched' | 'offline_predictor';
+  topPredictedTopics: PredictedTopicSummary[];
+  questions: PredictedQuestionItem[];
+  createdAt: string;
+}
+
+export interface ExamPredictorRequest {
+  examMode: 'RTU' | 'GATE';
+  subjectId: number | null;
+  pattern: PredictorPattern;
+  tierMix?: PredictedTierMix;
+  selectedUnits?: number[];
+  enrichWithAi?: boolean;
+}
+
+export interface GradePredictedMockRequest {
+  paperId?: number;
+  examMode: 'RTU' | 'GATE';
+  subjectId: number | null;
+  subjectName: string;
+  responses: Array<{
+    number: string;
+    questionText: string;
+    type: string;
+    marks: number;
+    correctAnswer?: string | null;
+    userAnswer: string;
+    selfMarked?: 'correct' | 'wrong' | 'skipped';
+    solution?: string;
+  }>;
+}
+
+export interface GradePredictedMockResult {
+  score: number;
+  maxScore: number;
+  percent: number;
+  correctCount: number;
+  wrongCount: number;
+  mistakesRecorded: number;
+  tasksCompleted: number;
+}
+
+/* ---------- Phase 3: Verified Engineering Solver ---------- */
+
+export interface VerifiedSolverRequest {
+  problemText?: string;
+  images?: string[];
+  subjectName?: string;
+  contextDocumentId?: number;
+  contextPage?: number;
+  selectedText?: string;
+  conversationId?: number;
+}
+
+export interface VerifiedSolverLaw {
+  name: string;
+  formulaLatex: string;
+  note?: string;
+}
+
+export interface VerifiedSolverGivenConversion {
+  symbol: string;
+  rawValue: string;
+  siValue: string;
+  unitConversionNote: string;
+}
+
+export interface VerifiedSolverStep {
+  stepNumber: number;
+  label: string;
+  equationLatex: string;
+  substitutionLatex?: string;
+  resultWithUnit: string;
+}
+
+export interface VerifiedSolverCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface VerifiedSolverResult {
+  problemSummary: string;
+  governingLaws: VerifiedSolverLaw[];
+  assumptions: string[];
+  givenAndConversions: VerifiedSolverGivenConversion[];
+  calculationSteps: VerifiedSolverStep[];
+  finalAnswer: {
+    value: string;
+    unit: string;
+    summaryLatex: string;
+  };
+  verification: {
+    status: 'verified' | 'warning';
+    summary: string;
+    correctedAnswer?: string | null;
+    checks: VerifiedSolverCheck[];
+  };
+}
+
+/* ---------- Phase 4: Diagram Flashcards & Similar Variations ---------- */
+
+export interface CreateDiagramFlashcardRequest {
+  imageDataUrl: string;
+  title: string;
+  front: string;
+  back: string;
+  deckMode?: FlashcardDeckMode;
+  diagramSide?: 'front' | 'back';
+  subjectName?: string;
+  topicName?: string;
+  examType?: 'RTU' | 'GATE';
+  semester?: number;
+  unitNumber?: number;
+}
+
+export interface SimilarVariationRequest {
+  examType: 'RTU' | 'GATE';
+  sourceKind: 'mistake' | 'gate_mistake' | 'pyq' | 'practice' | 'predicted';
+  sourceRefId?: number;
+  subjectId?: number | null;
+  subjectName?: string;
+  topicId?: number | null;
+  questionText: string;
+  questionType?: string;
+  optionsJson?: string | null;
+  answerKey?: string | null;
+  solutionText?: string | null;
+}
+
+export interface SimilarVariationRecord {
+  id: number;
+  exam_type: 'RTU' | 'GATE';
+  subject_id: number | null;
+  subject_name: string;
+  topic_id: number | null;
+  source_kind: string;
+  source_ref_id: number | null;
+  original_question: string;
+  question_text: string;
+  question_type: 'numerical' | 'MCQ' | string;
+  options: string[];
+  answer_key: string;
+  nat_range_start: number | null;
+  nat_range_end: number | null;
+  unit: string | null;
+  hint_text: string | null;
+  solution_text: string;
+  user_answer: string | null;
+  is_correct: number | null;
+  attempted_at: string | null;
+  created_at: string;
+}
+
+export interface VerifyVariationAnswerResult {
+  variation: SimilarVariationRecord;
+  isCorrect: boolean;
+  reviewUpdated: boolean;
+  xpAwarded: number;
+  feedback: string;
+}
+
 
 
 

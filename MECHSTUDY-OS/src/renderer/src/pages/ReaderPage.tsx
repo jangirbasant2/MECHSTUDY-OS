@@ -177,6 +177,16 @@ export function ReaderPage() {
   const [aiPanelWidth, setAiPanelWidth] = React.useState(360);
   const [exporting, setExporting] = React.useState(false);
   const [exportResult, setExportResult] = React.useState<ExportResult | null>(null);
+  const [diagramFlashcardDraft, setDiagramFlashcardDraft] = React.useState<{
+    imageDataUrl: string;
+    title: string;
+    front: string;
+    back: string;
+    deckMode: 'CONCEPT_REVISION' | 'QUESTION_REVISION';
+    diagramSide: 'front' | 'back';
+    unitNumber: number;
+  } | null>(null);
+  const [savingDiagramCard, setSavingDiagramCard] = React.useState(false);
   const [deleteAnn, setDeleteAnn] = React.useState<AnnotationRow | null>(null);
   const [isOcrRunning, setIsOcrRunning] = React.useState(false);
 
@@ -2144,12 +2154,24 @@ export function ReaderPage() {
                 <ReaderAiPanel
                   documentId={docId}
                   docFilename={doc.filename}
+                  docSubjectName={doc.subject_name}
                   pageNum={pageNum}
                   selectedText={selection?.text || null}
                   onClearSelection={() => setSelection(null)}
                   onJumpPage={(p) => setPageNum(p)}
                   pendingScreenshot={pendingScreenshot}
                   onClearScreenshot={() => setPendingScreenshot(null)}
+                  onSaveScreenshotToFlashcard={(dataUrl) =>
+                    setDiagramFlashcardDraft({
+                      imageDataUrl: dataUrl,
+                      title: `${doc.filename.replace(/\.pdf$/i, '')} p.${pageNum} Diagram`,
+                      front: 'Identify and explain the schematic / diagram shown above.',
+                      back: 'Governing equation, labels, and boundary assumptions:',
+                      deckMode: 'CONCEPT_REVISION',
+                      diagramSide: 'front',
+                      unitNumber: 1,
+                    })
+                  }
                 />
               )}
               {panel === 'notes' && (
@@ -2502,6 +2524,96 @@ export function ReaderPage() {
         onCancel={() => setDeleteNoteTarget(null)}
         onConfirm={() => void removeNote()}
       />
+
+      {diagramFlashcardDraft && (
+        <Modal
+          open
+          onClose={() => setDiagramFlashcardDraft(null)}
+          title="Save Cropped PDF Diagram → Flashcard"
+          width={520}
+          footer={
+            <>
+              <button className="btn" onClick={() => setDiagramFlashcardDraft(null)}>Cancel</button>
+              <button
+                className="btn btn-primary"
+                disabled={savingDiagramCard}
+                onClick={async () => {
+                  if (!diagramFlashcardDraft) return;
+                  setSavingDiagramCard(true);
+                  try {
+                    const activeMode = useApp.getState().activeExamMode;
+                    await api.flashcards.createDiagram({
+                      imageDataUrl: diagramFlashcardDraft.imageDataUrl,
+                      title: diagramFlashcardDraft.title,
+                      front: diagramFlashcardDraft.front,
+                      back: diagramFlashcardDraft.back,
+                      deckMode: diagramFlashcardDraft.deckMode,
+                      diagramSide: diagramFlashcardDraft.diagramSide,
+                      subjectName: doc?.subject_name || undefined,
+                      examType: activeMode === 'GATE' ? 'GATE' : 'RTU',
+                      unitNumber: diagramFlashcardDraft.unitNumber,
+                    });
+                    setPendingScreenshot(null);
+                    setDiagramFlashcardDraft(null);
+                    toast('Diagram Flashcard saved cleanly (source PDF untouched)!', 'success');
+                  } catch (e: any) {
+                    toast(e?.message || 'Failed to save diagram flashcard', 'error');
+                  } finally {
+                    setSavingDiagramCard(false);
+                  }
+                }}
+              >
+                {savingDiagramCard ? 'Saving…' : 'Save Diagram Flashcard'}
+              </button>
+            </>
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-center rounded-xl border border-[var(--color-border)] bg-black/30 p-2 max-h-44 overflow-hidden">
+              <img src={diagramFlashcardDraft.imageDataUrl} alt="Cropped diagram preview" className="max-h-40 object-contain rounded" />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <div className="label mb-1">Card Title</div>
+                <input
+                  className="input text-xs"
+                  value={diagramFlashcardDraft.title}
+                  onChange={e => setDiagramFlashcardDraft(d => d ? { ...d, title: e.target.value } : d)}
+                />
+              </div>
+              <div>
+                <div className="label mb-1">Show Image On</div>
+                <select
+                  className="input text-xs"
+                  value={diagramFlashcardDraft.diagramSide}
+                  onChange={e => setDiagramFlashcardDraft(d => d ? { ...d, diagramSide: e.target.value as 'front' | 'back' } : d)}
+                >
+                  <option value="front">Front</option>
+                  <option value="back">Back</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <div className="label mb-1">Front Question / Prompt</div>
+              <textarea
+                rows={2}
+                className="input text-xs"
+                value={diagramFlashcardDraft.front}
+                onChange={e => setDiagramFlashcardDraft(d => d ? { ...d, front: e.target.value } : d)}
+              />
+            </div>
+            <div>
+              <div className="label mb-1">Back Answer / Explanation</div>
+              <textarea
+                rows={2}
+                className="input text-xs"
+                value={diagramFlashcardDraft.back}
+                onChange={e => setDiagramFlashcardDraft(d => d ? { ...d, back: e.target.value } : d)}
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

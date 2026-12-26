@@ -1,11 +1,30 @@
 import React from 'react';
 import {
   BookOpen, Bell, Camera, Trash2, AlertTriangle,
-  Eye, Mail, Send, Key,
+  Eye, Mail, Send, Key, Cpu, CheckCircle2, ExternalLink, Sparkles, RotateCcw, Presentation,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { Badge, Spinner } from '../../components/ui';
-import type { ReaderSettings, ReminderSettings, EmailSettings, AiModelInfo } from '../../../../shared/types';
+import {
+  DEFAULT_BKP_GP_TEACHING_STYLE,
+  DEFAULT_WHITEBOARD_TEACHING_STYLE,
+  PURE_GATE_TEACHING_STYLE,
+  type ReaderSettings,
+  type ReminderSettings,
+  type EmailSettings,
+  type AiModelInfo,
+  type WhiteboardTeachingPreset,
+} from '../../../../shared/types';
+
+const OPENROUTER_PRESETS = [
+  'openrouter/free',
+  'google/gemma-4-31b-it:free',
+  'nvidia/nemotron-3.5-lightning:free',
+  'google/gemini-2.5-flash-lite',
+  'anthropic/claude-sonnet-4.6',
+  'openai/gpt-4o-mini',
+  'deepseek/deepseek-r1-0528',
+];
 
 export function ReaderSettingsTab({
   toast,
@@ -36,6 +55,19 @@ export function ReaderSettingsTab({
   });
   const [showSmtpPass, setShowSmtpPass] = React.useState(false);
   const [models, setModels] = React.useState<AiModelInfo[]>([]);
+  const [orKeyInput, setOrKeyInput] = React.useState('');
+  const [orModelInput, setOrModelInput] = React.useState('openrouter/free');
+  const [showOrKey, setShowOrKey] = React.useState(false);
+  const [testingOr, setTestingOr] = React.useState(false);
+  const [orStatus, setOrStatus] = React.useState<{ ok: boolean; msg: string } | null>(null);
+  const [gemKeyInput, setGemKeyInput] = React.useState('');
+  const [gemModelInput, setGemModelInput] = React.useState('gemini-2.5-flash');
+  const [showGemKey, setShowGemKey] = React.useState(false);
+  const [testingGem, setTestingGem] = React.useState(false);
+  const [gemStatus, setGemStatus] = React.useState<{ ok: boolean; msg: string } | null>(null);
+  const [teachingPreset, setTeachingPreset] = React.useState<WhiteboardTeachingPreset>('bkp_gp_hybrid');
+  const [teachingStyle, setTeachingStyle] = React.useState(DEFAULT_WHITEBOARD_TEACHING_STYLE);
+  const [savingTeachingStyle, setSavingTeachingStyle] = React.useState(false);
   const [screenshotStats, setScreenshotStats] = React.useState<{ count: number; dirPath: string }>({
     count: 0,
     dirPath: '',
@@ -48,7 +80,7 @@ export function ReaderSettingsTab({
 
   const loadData = React.useCallback(async () => {
     try {
-      const [rSet, remSet, emSet, mdlList, ssStats] = await Promise.all([
+      const [rSet, remSet, emSet, mdlList, ssStats, aiCfg] = await Promise.all([
         api.reader.getSettings(),
         api.reminders.getSettings(),
         api.email.getSettings().catch(() => ({
@@ -64,12 +96,23 @@ export function ReaderSettingsTab({
         })),
         api.ai.listModels().catch(() => []),
         api.ai.countScreenshots().catch(() => ({ count: 0, dirPath: '' })),
+        api.ai.settings().catch(() => null),
       ]);
       setReaderSettings(rSet);
       setReminderSettings(remSet);
       setEmailSettings(emSet);
       setModels(mdlList);
       setScreenshotStats(ssStats);
+      if (aiCfg) {
+        setOrKeyInput(aiCfg.openrouterApiKey || '');
+        setOrModelInput(aiCfg.openrouterModel || 'openrouter/free');
+        setGemKeyInput(aiCfg.apiKey || '');
+        setGemModelInput(aiCfg.selectedModel || 'gemini-2.5-flash');
+        setTeachingPreset(aiCfg.whiteboardTeachingPreset || 'bkp_gp_hybrid');
+        setTeachingStyle(aiCfg.whiteboardTeachingStyle || DEFAULT_WHITEBOARD_TEACHING_STYLE);
+        if (aiCfg.openrouterApiKey) setOrStatus({ ok: true, msg: 'OpenRouter key encrypted & stored' });
+        if (aiCfg.apiKey) setGemStatus({ ok: true, msg: 'Gemini key encrypted & stored' });
+      }
     } catch (e) {
       toast((e as Error).message, 'error');
     } finally {
@@ -192,8 +235,383 @@ export function ReaderSettingsTab({
     );
   });
 
+  const handleVerifyOpenRouter = async () => {
+    if (!orKeyInput.trim()) {
+      setOrStatus({ ok: false, msg: 'Enter your OpenRouter API key (sk-or-v1-...)' });
+      toast('Enter an OpenRouter API key first', 'error');
+      return;
+    }
+    setTestingOr(true);
+    try {
+      const res = await api.ai.testOpenRouterKey(orKeyInput.trim(), orModelInput.trim());
+      if (res.ok) {
+        await api.ai.updateSettings({
+          openrouterApiKey: orKeyInput.trim(),
+          openrouterModel: orModelInput.trim() || 'google/gemini-2.5-flash',
+        });
+        setOrStatus({ ok: true, msg: `Verified & saved (${res.model || orModelInput})` });
+        toast('OpenRouter key verified and encrypted via safeStorage!', 'success');
+      } else {
+        setOrStatus({ ok: false, msg: res.error || 'OpenRouter verification failed' });
+        toast(res.error || 'OpenRouter verification failed', 'error');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Verification failed';
+      setOrStatus({ ok: false, msg });
+      toast(msg, 'error');
+    } finally {
+      setTestingOr(false);
+    }
+  };
+
+  const handleSaveOpenRouterModelOnly = async () => {
+    try {
+      await api.ai.updateSettings({ openrouterModel: orModelInput.trim() || 'google/gemini-2.5-flash' });
+      toast('OpenRouter model updated', 'success');
+    } catch (err: any) {
+      toast(err?.message || 'Could not save model', 'error');
+    }
+  };
+
+  const handleVerifyGemini = async () => {
+    if (!gemKeyInput.trim()) {
+      setGemStatus({ ok: false, msg: 'Enter your Google AI Studio API key' });
+      toast('Enter a Google AI Studio key first', 'error');
+      return;
+    }
+    setTestingGem(true);
+    try {
+      const res = await api.ai.testKey(gemKeyInput.trim(), gemModelInput);
+      if (res.ok) {
+        await api.ai.updateSettings({ apiKey: gemKeyInput.trim(), selectedModel: gemModelInput });
+        setGemStatus({ ok: true, msg: 'Verified & saved for Spark Live Voice (Leda) & OCR' });
+        toast('Google AI Studio key verified and encrypted!', 'success');
+      } else {
+        setGemStatus({ ok: false, msg: res.error || 'Gemini key test failed' });
+        toast(res.error || 'Gemini key test failed', 'error');
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Verification failed';
+      setGemStatus({ ok: false, msg });
+      toast(msg, 'error');
+    } finally {
+      setTestingGem(false);
+    }
+  };
+
+  const handlePresetChange = async (nextPreset: WhiteboardTeachingPreset) => {
+    setTeachingPreset(nextPreset);
+    const nextStyle =
+      nextPreset === 'pure_gate'
+        ? PURE_GATE_TEACHING_STYLE
+        : nextPreset === 'bkp_gp_hybrid'
+          ? DEFAULT_BKP_GP_TEACHING_STYLE
+          : teachingStyle;
+    if (nextPreset !== 'custom') {
+      setTeachingStyle(nextStyle);
+    }
+    try {
+      await api.ai.updateSettings({
+        whiteboardTeachingPreset: nextPreset,
+        ...(nextPreset !== 'custom' ? { whiteboardTeachingStyle: nextStyle } : {}),
+      });
+      toast('Teaching persona updated', 'success');
+    } catch (err: any) {
+      toast(err?.message || 'Could not update persona', 'error');
+    }
+  };
+
+  const handleSaveTeachingStyle = async () => {
+    setSavingTeachingStyle(true);
+    try {
+      const normalized = teachingStyle.trim() || DEFAULT_WHITEBOARD_TEACHING_STYLE;
+      await api.ai.updateSettings({
+        whiteboardTeachingPreset: teachingPreset,
+        whiteboardTeachingStyle: normalized,
+      });
+      setTeachingStyle(normalized);
+      toast('Whiteboard professor teaching style saved', 'success');
+    } catch (err: any) {
+      toast(err?.message || 'Could not save teaching style', 'error');
+    } finally {
+      setSavingTeachingStyle(false);
+    }
+  };
+
+  const handleResetTeachingStyle = async () => {
+    setTeachingPreset('bkp_gp_hybrid');
+    setTeachingStyle(DEFAULT_BKP_GP_TEACHING_STYLE);
+    setSavingTeachingStyle(true);
+    try {
+      await api.ai.updateSettings({
+        whiteboardTeachingPreset: 'bkp_gp_hybrid',
+        whiteboardTeachingStyle: DEFAULT_BKP_GP_TEACHING_STYLE,
+      });
+      toast('Reset to BKP + GP Sir Hybrid default style', 'success');
+    } catch (err: any) {
+      toast(err?.message || 'Could not reset teaching style', 'error');
+    } finally {
+      setSavingTeachingStyle(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
+      {/* Dedicated Dual AI Engine Config: OpenRouter + Google AI Studio (Leda Voice) */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="card p-4" data-testid="settings-openrouter-card">
+          <div className="mb-3 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <Cpu size={16} className="mt-0.5 text-cyan-400" />
+              <div>
+                <div className="text-[13px] font-semibold">OpenRouter (openrouter.ai) — AI Tutor &amp; Whiteboard</div>
+                <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                  Dedicated engine for AI Tutor chat, Reader AI, Verified Numerical Solver, and Whiteboard Pencil Scripts.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void api.app.openExternal('https://openrouter.ai/keys')}
+              className="inline-flex items-center gap-1 text-[10.5px] text-cyan-400 hover:underline shrink-0"
+            >
+              <span>Keys</span>
+              <ExternalLink size={10} />
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                  OpenRouter API Key (OS safeStorage encrypted)
+                </label>
+                <button type="button" className="text-[10.5px] text-cyan-400 hover:underline" onClick={() => setShowOrKey(v => !v)}>
+                  {showOrKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <input
+                type={showOrKey ? 'text' : 'password'}
+                className="input w-full text-xs font-mono"
+                placeholder="sk-or-v1-..."
+                value={orKeyInput}
+                onChange={e => setOrKeyInput(e.target.value)}
+              />
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                  Recommended Preset
+                </label>
+                <select
+                  className="select w-full text-xs"
+                  value={OPENROUTER_PRESETS.includes(orModelInput) ? orModelInput : '__custom__'}
+                  onChange={e => {
+                    if (e.target.value !== '__custom__') {
+                      setOrModelInput(e.target.value);
+                    }
+                  }}
+                >
+                  <option value="openrouter/free">openrouter/free (Free Auto-Router)</option>
+                  <option value="google/gemma-4-31b-it:free">google/gemma-4-31b-it:free</option>
+                  <option value="nvidia/nemotron-3.5-lightning:free">nvidia/nemotron-3.5-lightning:free</option>
+                  <option value="google/gemini-2.5-flash-lite">google/gemini-2.5-flash-lite</option>
+                  <option value="anthropic/claude-sonnet-4.6">anthropic/claude-sonnet-4.6</option>
+                  <option value="openai/gpt-4o-mini">openai/gpt-4o-mini</option>
+                  <option value="deepseek/deepseek-r1-0528">deepseek/deepseek-r1-0528</option>
+                  <option value="__custom__">Custom Model Slug…</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                  OpenRouter Model Slug
+                </label>
+                <input
+                  type="text"
+                  className="input w-full text-xs font-mono"
+                  placeholder="provider/model-name"
+                  value={orModelInput}
+                  onChange={e => setOrModelInput(e.target.value)}
+                  onBlur={() => void handleSaveOpenRouterModelOnly()}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1.5 text-[11px]">
+                {orStatus ? (
+                  <span className={orStatus.ok ? 'text-emerald-400 flex items-center gap-1' : 'text-rose-400'}>
+                    {orStatus.ok && <CheckCircle2 size={12} />}
+                    {orStatus.msg}
+                  </span>
+                ) : (
+                  <span style={{ color: 'var(--color-faint)' }}>Key never leaves Node main process</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary gap-1.5"
+                onClick={() => void handleVerifyOpenRouter()}
+                disabled={testingOr}
+              >
+                {testingOr ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
+                Verify OpenRouter Key
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="card p-4" data-testid="settings-gemini-voice-card">
+          <div className="mb-3 flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <Sparkles size={16} className="mt-0.5 text-amber-400" />
+              <div>
+                <div className="text-[13px] font-semibold">Google AI Studio — Spark Live Voice (Leda) &amp; OCR</div>
+                <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                  Kept isolated for real-time full-duplex Gemini Live Voice (Leda), scanned PDF OCR, PYQ vision, and Video Factory.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void api.app.openExternal('https://aistudio.google.com/apikey')}
+              className="inline-flex items-center gap-1 text-[10.5px] text-amber-400 hover:underline shrink-0"
+            >
+              <span>AI Studio</span>
+              <ExternalLink size={10} />
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                  Google AI Studio Key (OS safeStorage encrypted)
+                </label>
+                <button type="button" className="text-[10.5px] text-amber-400 hover:underline" onClick={() => setShowGemKey(v => !v)}>
+                  {showGemKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <input
+                type={showGemKey ? 'text' : 'password'}
+                className="input w-full text-xs font-mono"
+                placeholder="AIzaSy..."
+                value={gemKeyInput}
+                onChange={e => setGemKeyInput(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+                Gemini OCR / Vision Model (Voice uses Gemini Live Leda)
+              </label>
+              <select
+                className="select w-full text-xs"
+                value={gemModelInput}
+                onChange={e => setGemModelInput(e.target.value)}
+              >
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended)</option>
+                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Lightweight)</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1.5 text-[11px]">
+                {gemStatus ? (
+                  <span className={gemStatus.ok ? 'text-emerald-400 flex items-center gap-1' : 'text-rose-400'}>
+                    {gemStatus.ok && <CheckCircle2 size={12} />}
+                    {gemStatus.msg}
+                  </span>
+                ) : (
+                  <span style={{ color: 'var(--color-faint)' }}>Powers Spark Live Voice (Leda)</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm gap-1.5"
+                onClick={() => void handleVerifyGemini()}
+                disabled={testingGem}
+              >
+                {testingGem ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
+                Verify Gemini Key
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Whiteboard Professor Teaching Style */}
+      <section className="card p-4" data-testid="settings-whiteboard-teaching-style">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <Presentation size={16} className="mt-0.5 text-sky-400" />
+            <div>
+              <div className="text-[13px] font-semibold">Whiteboard Teaching Persona &amp; Rigor</div>
+              <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
+                Select BKP visual Hinglish intuition + GP Sir Math zero-skip rigor, Pure GATE formal mode, or customize your own prompt.
+              </div>
+            </div>
+          </div>
+          <Badge>
+            {teachingPreset === 'bkp_gp_hybrid'
+              ? 'BKP + GP Hybrid'
+              : teachingPreset === 'pure_gate'
+                ? 'Pure GATE'
+                : 'Custom'}
+          </Badge>
+        </div>
+
+        <div className="mb-2.5 flex flex-wrap items-center gap-2">
+          <label className="text-[11px] font-medium" style={{ color: 'var(--color-muted)' }}>
+            Persona Preset:
+          </label>
+          <select
+            className="select text-xs max-w-xs"
+            value={teachingPreset}
+            onChange={e => void handlePresetChange(e.target.value as WhiteboardTeachingPreset)}
+            data-testid="settings-whiteboard-preset-select"
+          >
+            <option value="bkp_gp_hybrid">BKP + GP Sir Hybrid (Default)</option>
+            <option value="pure_gate">Pure GATE Professor</option>
+            <option value="custom">Custom Style Prompt</option>
+          </select>
+        </div>
+
+        <textarea
+          rows={5}
+          className="input w-full text-xs leading-relaxed"
+          value={teachingStyle}
+          onChange={e => {
+            setTeachingStyle(e.target.value);
+            if (teachingPreset !== 'custom') setTeachingPreset('custom');
+          }}
+          placeholder={DEFAULT_WHITEBOARD_TEACHING_STYLE}
+        />
+
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            className="btn btn-sm gap-1.5"
+            onClick={() => void handleResetTeachingStyle()}
+            disabled={savingTeachingStyle}
+          >
+            <RotateCcw size={12} />
+            Reset to BKP + GP Default
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm gap-1.5"
+            onClick={() => void handleSaveTeachingStyle()}
+            disabled={savingTeachingStyle}
+          >
+            {savingTeachingStyle ? <Spinner size={12} /> : <CheckCircle2 size={12} />}
+            Save Teaching Style
+          </button>
+        </div>
+      </section>
+
       {/* PDF Reader Defaults */}
       <section className="card p-4">
         <div className="mb-3 flex items-start gap-2">

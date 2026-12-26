@@ -22,7 +22,9 @@
   --radius-panel: 12px;
 }
 
-:root {
+:root,
+html.dark,
+[data-theme="dark"] {
   color-scheme: dark;
 }
 
@@ -41,7 +43,8 @@
   --color-accent2: #8b5cf6;
 }
 
-[data-theme="light"] {
+[data-theme="light"],
+html.light {
   color-scheme: light;
   --color-bg: #f5f6f8;
   --color-panel: #ffffff;
@@ -130,6 +133,40 @@ select {
   color: inherit;
 }
 
+select,
+select option,
+select optgroup {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
+select option:checked,
+select option:hover,
+select option:focus {
+  background-color: #1e3a5f;
+  color: #ffffff;
+}
+
+[data-theme="light"] select,
+[data-theme="light"] select option,
+[data-theme="light"] select optgroup,
+html.light select,
+html.light select option,
+html.light select optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+[data-theme="light"] select option:checked,
+[data-theme="light"] select option:hover,
+[data-theme="light"] select option:focus,
+html.light select option:checked,
+html.light select option:hover,
+html.light select option:focus {
+  background-color: #dbeafe;
+  color: #0f172a;
+}
+
 /* Utility classes used across the app.
    Kept in the `components` cascade layer so Tailwind utilities
    (w-auto, pl-8, h-6, flex-1, …) can override them. */
@@ -213,6 +250,28 @@ select {
 }
 .input::placeholder {
   color: var(--color-faint);
+}
+
+.select,
+select.input {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.select:focus,
+select.input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+[data-theme="light"] .select,
+[data-theme="light"] select.input,
+html.light .select,
+html.light select.input {
+  background-color: #ffffff;
+  color: #0f172a;
 }
 
 .label {

@@ -1,6 +1,6 @@
 {
   "name": "mechstudy-os",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "productName": "MECHSTUDY OS",
   "private": true,
   "description": "MECHSTUDY OS - RTU + GATE Mechanical Engineering study workspace",
@@ -22,6 +22,7 @@
     "security:scan-secrets": "node tools/scan-secrets.mjs",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/unit/*.test.mjs",
     "test:integration": "tsc -p tests/integration/tsconfig.json && node --test .test-build/tests/integration/*.test.js",
+    "test:e2e": "npm run build && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/e2e/smoke.spec.mjs",
     "tools:build-index": "python tools/build_index.py",
     "tools:validate-index": "python tools/validate_index.py",
     "package": "node tools/package.mjs",

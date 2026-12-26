@@ -213,7 +213,25 @@ export function groupLecturesByUnit(
     return a.headerLabel.localeCompare(b.headerLabel);
   });
 
+  for (const grp of list) {
+    grp.items = sortUnitLecturesByLearningOrder(grp.items);
+  }
+
   return list;
+}
+
+/** Deterministic learning-order sort inside a unit (`lesson_order ASC`, never download time or title). */
+export function sortUnitLecturesByLearningOrder<T extends Pick<LectureRow, 'id' | 'lesson_order'>>(
+  items: ReadonlyArray<T>,
+): T[] {
+  return [...items].sort((a, b) => {
+    const ao = Number(a.lesson_order || 0);
+    const bo = Number(b.lesson_order || 0);
+    const rankA = ao > 0 ? ao : 999999;
+    const rankB = bo > 0 ? bo : 999999;
+    if (rankA !== rankB) return rankA - rankB;
+    return Number(a.id) - Number(b.id);
+  });
 }
 
 export function isTechnicalCommunicationSubject(
@@ -303,7 +321,7 @@ export function buildUnitCardsForSubject(
   }
 
   const cards: UnitCardModel[] = sortedUnits.map((unit) => {
-    const unitLectures = byUnit.get(unit.id) ?? [];
+    const unitLectures = sortUnitLecturesByLearningOrder(byUnit.get(unit.id) ?? []);
     const progress = computeLecturesProgress(unitLectures);
     const inProgressCount = unitLectures.filter(
       (l) => !l.is_watched && l.last_position_sec > 0,
@@ -325,8 +343,9 @@ export function buildUnitCardsForSubject(
   });
 
   if (unassigned.length > 0) {
-    const progress = computeLecturesProgress(unassigned);
-    const inProgressCount = unassigned.filter(
+    const sortedUnassigned = sortUnitLecturesByLearningOrder(unassigned);
+    const progress = computeLecturesProgress(sortedUnassigned);
+    const inProgressCount = sortedUnassigned.filter(
       (l) => !l.is_watched && l.last_position_sec > 0,
     ).length;
     cards.push({
@@ -341,7 +360,7 @@ export function buildUnitCardsForSubject(
       percent: progress.percent,
       coverageVerdict: null,
       previewTopics: [],
-      lectures: unassigned,
+      lectures: sortedUnassigned,
     });
   }
 

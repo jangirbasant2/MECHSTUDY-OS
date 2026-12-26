@@ -11,9 +11,10 @@ import {
 } from '../components/ui';
 import { PyqUploaderModal } from '../components/PyqUploaderModal';
 import { VivaSimulatorModal } from '../components/VivaSimulatorModal';
+import { SimilarVariationModal } from '../components/SimilarVariationModal';
 import { dateLabel, pct, truncate } from '../lib/format';
 import { ANSWER_STATUS_LABEL, gradeAnswer } from '../lib/grade';
-import type { MistakeRow, QuestionRow, SubjectRow, TreeSubject } from '../../../shared/types';
+import type { MistakeRow, QuestionRow, SimilarVariationRequest, SubjectRow, TreeSubject } from '../../../shared/types';
 
 type Tab = 'practice' | 'bank' | 'mistakes' | 'stats';
 
@@ -73,6 +74,7 @@ export function PracticePage() {
   const [mistakeFor, setMistakeFor] = React.useState<QuestionRow | null>(null);
   const [pyqModalOpen, setPyqModalOpen] = React.useState(false);
   const [vivaOpen, setVivaOpen] = React.useState(false);
+  const [variationReq, setVariationReq] = React.useState<SimilarVariationRequest | null>(null);
 
   const load = React.useCallback(async () => {
     setError(null);
@@ -441,7 +443,27 @@ export function PracticePage() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary gap-1"
+                          onClick={() =>
+                            setVariationReq({
+                              examType: activeExamMode === 'GATE' ? 'GATE' : 'RTU',
+                              sourceKind: 'mistake',
+                              sourceRefId: m.id,
+                              subjectId: null,
+                              subjectName: m.subject_name || undefined,
+                              topicId: m.topic_id ?? null,
+                              questionText: m.question_text ?? m.question_ref ?? 'Mistake concept',
+                              solutionText: m.correct_concept ?? m.wrong_approach ?? undefined,
+                            })
+                          }
+                          title="Practice a fresh Gemini numerical variation testing this exact mistake concept"
+                          data-testid={`practice-similar-mistake-${m.id}`}
+                        >
+                          <RotateCcw size={11} /> Similar Variation
+                        </button>
                         {(['open', 'reviewing', 'mastered'] as const).map(s => (
                           <button
                             key={s}
@@ -564,6 +586,22 @@ export function PracticePage() {
           onClose={() => setActive(null)}
           onLogged={() => { void load(); }}
           onLogMistake={(q) => { setActive(null); setMistakeFor(q); }}
+          onPracticeSimilar={(q) => {
+            setActive(null);
+            setVariationReq({
+              examType: activeExamMode === 'GATE' ? 'GATE' : 'RTU',
+              sourceKind: 'practice',
+              sourceRefId: q.id,
+              subjectId: q.subject_id ?? null,
+              subjectName: q.subject_name ?? undefined,
+              topicId: q.topic_id ?? null,
+              questionText: q.text,
+              questionType: q.type,
+              optionsJson: q.options_json,
+              answerKey: q.key_range || q.answer || null,
+              solutionText: q.solution ?? null,
+            });
+          }}
         />
       )}
 
@@ -607,6 +645,16 @@ export function PracticePage() {
         onClose={() => setVivaOpen(false)}
         defaultTrack={activeExamMode === 'GATE' ? 'GATE_PSU_INTERVIEW' : 'RTU_LAB'}
       />
+
+      {variationReq && (
+        <SimilarVariationModal
+          request={variationReq}
+          onClose={() => {
+            setVariationReq(null);
+            void load();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -623,12 +671,13 @@ const FLAG_HINTS: Record<string, string> = {
 };
 
 function SolveDialog({
-  question, onClose, onLogged, onLogMistake,
+  question, onClose, onLogged, onLogMistake, onPracticeSimilar,
 }: {
   question: QuestionRow;
   onClose: () => void;
   onLogged: () => void;
   onLogMistake: (q: QuestionRow) => void;
+  onPracticeSimilar: (q: QuestionRow) => void;
 }) {
   const toast = useApp(s => s.toast);
   const options = parseOptions(question.options_json);
@@ -710,6 +759,11 @@ function SolveDialog({
           {revealed && (
             <button className="btn" onClick={() => { setRevealed(false); setResult(null); setChosen(''); startedAt.current = Date.now(); }}>
               <RotateCcw size={13} /> Try again
+            </button>
+          )}
+          {revealed && (
+            <button className="btn btn-secondary" onClick={() => onPracticeSimilar(question)} data-testid="solve-dialog-similar-btn">
+              <Lightbulb size={13} /> Practice Similar Variation
             </button>
           )}
           {revealed && result === false && (

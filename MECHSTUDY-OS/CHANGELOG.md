@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.1.0] — 2026-12-26
+
+### Added
+- **BKP + GP Sir Hybrid Pencil Whiteboard Tutor (`whiteboard.ts`, `whiteboardPromptHelpers.ts`, `WhiteboardCanvas.tsx`, `WhiteboardTutorView.tsx`):**
+  - True 60fps AI-controlled 1280×720 **Dark-Mode-First chalkboard (`#0B1120`)** synced strictly beat-by-beat (`beats[]` barrier) with **Spark Live Voice (`Leda`)** over `@google/genai` (`v1beta`) and dedicated **OpenRouter (`openrouter.ai`)** script generation (zero generic placeholder charts or PDF image pasting).
+  - Live board mutation primitives: `erase_region`, `circle_and_link`, `comparison_grid_2x2`, and interactive `pause_for_student` countdown banner (**Try It Yourself / Resume Now**).
+  - **Teaching Persona Presets (`Settings → Reader & AI` & Whiteboard Toolbar):** `BKP + GP Sir Hybrid (Default)` (two-layer Hinglish intuition + exam-ready English definitions, GP Sir question-first Math pre-checks, zero-skip algebra, SI unit enforcement, exam trap warnings, and dual-pass PYQ back-substitution checks with **`Verified Answer ✓`** badge), `Pure GATE Professor`, and `Custom Style Prompt`.
+- **Multi-Account Fast Video Factory & Ordered Lectures (`videoFactoryPool.ts`, `lecturesOrdering.ts`):**
+  - Multi-account Chrome CDP pool (`nlm_accounts`, Migration `v24`) with atomic queue claiming, isolated download staging, and automatic failover on per-account quota limits; plus **Exam-Sprint** (~12–15 Explainer videos/unit-grouped) vs **Deep** pacing and deterministic `lesson_order` sorting across Lectures.
+- **Solvely-Style Study Upgrades (`v25` Migration):**
+  - 5-Block Verified Engineering Numerical Solver, PYQ-Weighted Exam Predictor (`>= 90%` Tiered Mocks), Practice Similar Variation, Diagram-Aware Flashcards (`mechstudy://flashcard-diagram`), and Last-Night Exam Cheat Sheet PDF export.
+- **Playwright Electron E2E Smoke Suite (`tests/e2e/smoke.spec.mjs`):**
+  - Automated E2E verification driving the built Electron window against an isolated temp DB to verify dark `<select>` / `<option>` contrast (`>= 7:1`), semester-grouped subject selectors, `RTU ↔ GATE` isolation, and zero uncaught page/React errors.
+
+### Fixed
+- **Global Native Dropdown Contrast (`index.css`, `store.ts`):** Enforced dark/light `color-scheme` and explicit `#0f172a`/`#f1f5f9` colors on all `select`, `.select`, `select option`, and `select optgroup` elements so native dropdown popups never render white-on-white text in Dark Mode.
+- **Whiteboard SQLite Schema Lookup (`pageTextHelper.ts`):** Replaced stale `ocr_text` / `document_pages_fts` queries across `whiteboard.ts`, `orchestrator.ts`, and `verifiedSolver.ts` with runtime `PRAGMA table_info(document_pages)` and `sqlite_master` (`fts_pages`) inspection.
+- **Resilient JSON Recovery (`jsonSafe.ts`, `whiteboard.ts`):** Added structural ellipsis/comment stripping, missing comma repair, loose quote/truncation recovery, free-model rotation, and deterministic verified-PYQ sheet assembly fallback.
+
+---
+
 ## [2.0.0] — 2026-12-21
 
 ### Added

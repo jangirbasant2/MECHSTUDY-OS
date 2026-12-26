@@ -1045,5 +1045,106 @@ CREATE TABLE IF NOT EXISTS nlm_downloaded_artifacts (
 );
 CREATE INDEX IF NOT EXISTS idx_nlm_artifacts_sig ON nlm_downloaded_artifacts(signature);
 `
+  },
+  {
+    version: 24,
+    name: 'v2_multi_account_lesson_order_exam_planner',
+    sql: `
+CREATE TABLE IF NOT EXISTS nlm_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  label TEXT NOT NULL,
+  profile_dir TEXT NOT NULL UNIQUE,
+  cdp_port INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'signed_out',
+  retry_after_ts TEXT,
+  last_error TEXT,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_nlm_accounts_status ON nlm_accounts(status, is_primary);
+
+CREATE TABLE IF NOT EXISTS nlm_account_notebooks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES nlm_accounts(id) ON DELETE CASCADE,
+  notebook_name TEXT NOT NULL,
+  notebook_url TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(account_id, notebook_name)
+);
+
+ALTER TABLE lectures ADD COLUMN lesson_order INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_lectures_lesson_order ON lectures(subject_id, unit_id, lesson_order);
+
+ALTER TABLE video_gen_jobs ADD COLUMN pacing_mode TEXT NOT NULL DEFAULT 'sprint';
+ALTER TABLE video_gen_jobs ADD COLUMN batch_group_id TEXT;
+
+ALTER TABLE video_gen_items ADD COLUMN lesson_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE video_gen_items ADD COLUMN claimed_by_account_id INTEGER REFERENCES nlm_accounts(id) ON DELETE SET NULL;
+ALTER TABLE video_gen_items ADD COLUMN generated_by_account_id INTEGER REFERENCES nlm_accounts(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS subject_exam_dates (
+  subject_id INTEGER PRIMARY KEY REFERENCES subjects(id) ON DELETE CASCADE,
+  exam_date TEXT NOT NULL,
+  exam_time TEXT NOT NULL DEFAULT '10:00 AM',
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+ALTER TABLE study_tasks ADD COLUMN lecture_id INTEGER REFERENCES lectures(id) ON DELETE SET NULL;
+ALTER TABLE study_tasks ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'general';
+CREATE INDEX IF NOT EXISTS idx_study_tasks_lecture ON study_tasks(lecture_id);
+`
+  },
+  {
+    version: 25,
+    name: 'v2_solvely_whiteboard_predictor_diagrams_variations',
+    sql: `
+CREATE TABLE IF NOT EXISTS whiteboard_lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mode TEXT NOT NULL DEFAULT 'RTU',
+  semester INTEGER,
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  subject_name TEXT NOT NULL DEFAULT '',
+  unit_number INTEGER,
+  topic_title TEXT NOT NULL,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
+  source_filename TEXT,
+  title TEXT NOT NULL,
+  lesson_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_whiteboard_mode ON whiteboard_lessons(mode, created_at);
+CREATE INDEX IF NOT EXISTS idx_whiteboard_subj ON whiteboard_lessons(subject_id);
+
+CREATE TABLE IF NOT EXISTS practice_variations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  exam_type TEXT NOT NULL DEFAULT 'RTU',
+  subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+  subject_name TEXT NOT NULL DEFAULT '',
+  topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+  source_kind TEXT NOT NULL DEFAULT 'mistake',
+  source_ref_id INTEGER,
+  original_question TEXT NOT NULL,
+  question_text TEXT NOT NULL,
+  question_type TEXT NOT NULL DEFAULT 'numerical',
+  options_json TEXT,
+  answer_key TEXT NOT NULL,
+  nat_range_start REAL,
+  nat_range_end REAL,
+  unit TEXT,
+  hint_text TEXT,
+  solution_text TEXT NOT NULL,
+  user_answer TEXT,
+  is_correct INTEGER,
+  attempted_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_variations_exam ON practice_variations(exam_type, created_at);
+CREATE INDEX IF NOT EXISTS idx_variations_topic ON practice_variations(topic_id);
+
+ALTER TABLE flashcards ADD COLUMN diagram_path TEXT;
+ALTER TABLE flashcards ADD COLUMN diagram_side TEXT NOT NULL DEFAULT 'front';
+`
   }
 ];

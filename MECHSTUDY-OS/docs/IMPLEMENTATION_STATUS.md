@@ -1,9 +1,9 @@
 # MECHSTUDY OS — Implementation Status
 
-Last updated: 2026-12-21 (v2.0.0 Desktop Release: Auto-Lecture Video Factory via Gemini + NotebookLM Chrome CDP, Settings → Video Factory, Active Queue vs. History Auto-Prune, 3-Level Lectures UI, Exam Fixes, and Cleanup)
-App version: 2.0.0
-Database schema: v23
-Status: **production desktop build (Windows NSIS/Portable + Linux AppImage/deb) with direct Google AI Studio `@google/genai` (`v1beta`), strict RTU ↔ GATE isolation, Technical Communication (`3ME1-02`/`4ME1-02`) exclusion, hardened RTU MT-1/MT-2/End-Sem & GATE CBT exams, Auto-Lecture Video Factory (`nlm-chrome-profile` CDP + `Downloads\video` watcher), 3-Level Lectures UI, strict TypeScript (`--noUnusedLocals`), 124/124 unit tests, 51/51 integration tests, and secret scanner passing**
+Last updated: 2026-12-26 (v2.1.0 Desktop Release: Dark-Mode Dropdown Contrast Fix, BKP + GP Sir Hybrid Pencil Whiteboard Tutor + Live Board Mutations, Spark Leda Voice Sync, Multi-Account Fast Video Factory, Solvely Exam/Solver Upgrades & E2E Smoke Suite)
+App version: 2.1.0
+Database schema: v25
+Status: **production desktop build (Windows NSIS/Portable + Linux AppImage/deb) with dedicated OpenRouter (`openrouter.ai`) + Google AI Studio `@google/genai` (`v1beta`) & Spark Live `Leda` voice, strict RTU ↔ GATE isolation, Technical Communication (`3ME1-02`/`4ME1-02`) exclusion, BKP+GP Sir Whiteboard Tutor (`erase_region`, `circle_and_link`, `comparison_grid_2x2`, `pause_for_student`), Exam Predictor & Verified 5-Block Solver, Multi-Account Fast Video Factory (`v24`), 3-Level Learning-Ordered Lectures UI, dark-contrast native dropdowns, strict TypeScript (`--noUnusedLocals`), 141/141 unit tests, 59/59 integration tests, E2E Electron smoke suite, and secret scanner passing**
 
 This file records what has actually been built and tested, what has not, and
 what a future session must do next. It is deliberately conservative: a feature

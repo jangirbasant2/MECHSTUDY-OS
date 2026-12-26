@@ -129,6 +129,9 @@ export interface MechStudyApi {
       };
     }>;
     generateHalvingPlan(opts: ExamHalvingPlanRequest): Promise<ExamHalvingPlanResult>;
+    listSubjectExamDates(opts?: { examMode?: 'RTU' | 'GATE'; semester?: number }): Promise<import('./types').SubjectExamDateRecord[]>;
+    setSubjectExamDate(subjectId: number, examDate: string | null, examTime?: string): Promise<import('./types').SubjectExamDateRecord[]>;
+    generateSemExamPlan(opts?: import('./types').SemExamPlanOptions): Promise<import('./types').SemExamPlanResult>;
     onRefresh(cb: () => void): Unsubscribe;
   };
   sessions: {
@@ -266,7 +269,13 @@ export interface MechStudyApi {
     updateSettings(patch: Partial<import('./types').VideoFactorySettings>): Promise<import('./types').VideoFactorySettings>;
     checkAuth(): Promise<NotebookLmAuthStatus>;
     openLoginWindow(): Promise<NotebookLmAuthStatus>;
-    createPlan(input: { subjectId: number; mode?: 'RTU' | 'GATE'; cooldownHours?: number; autoStart?: boolean }): Promise<VideoGenJobDetail>;
+    listAccounts(): Promise<import('./types').NlmAccountRecord[]>;
+    addAccount(label?: string): Promise<import('./types').NlmAccountRecord>;
+    removeAccount(accountId: number): Promise<boolean>;
+    openAccountLogin(accountId: number): Promise<import('./types').NlmAccountRecord>;
+    checkAccountAuth(accountId: number): Promise<import('./types').NlmAccountRecord>;
+    createPlan(input: { subjectId: number; mode?: 'RTU' | 'GATE'; cooldownHours?: number; pacingMode?: import('./types').VideoFactoryPacingMode; autoStart?: boolean }): Promise<VideoGenJobDetail>;
+    createSem3BatchPlan(input?: { cooldownHours?: number; pacingMode?: import('./types').VideoFactoryPacingMode; autoStart?: boolean }): Promise<{ batchGroupId: string; jobs: VideoGenJobRecord[]; skippedSubjects: string[]; resumedExistingCount: number }>;
     startOrResume(jobId: number, opts?: { forceResumeNow?: boolean; headless?: boolean }): Promise<VideoGenJobDetail>;
     pause(jobId: number): Promise<VideoGenJobDetail>;
     deleteJob(jobId: number): Promise<boolean>;
@@ -277,7 +286,7 @@ export interface MechStudyApi {
     openChunksFolder(jobId: number): Promise<boolean>;
     openDownloadsFolder(): Promise<string>;
     syncDownloadsFolder(): Promise<{ folder: string; scannedCount: number; importedCount: number; importedPaths: string[] }>;
-    syncReadyVideos(opts?: { jobId?: number; notebookUrl?: string; notebookName?: string }): Promise<import('./types').SyncReadyVideosResult>;
+    syncReadyVideos(opts?: { jobId?: number; accountId?: number; notebookUrl?: string; notebookName?: string }): Promise<import('./types').SyncReadyVideosResult>;
     onProgress(cb: (ev: VideoFactoryProgressEvent) => void): Unsubscribe;
   };
   exam: {
@@ -295,6 +304,8 @@ export interface MechStudyApi {
   ai: {
     status(): Promise<AiEngineStatus>;
     testKey(apiKey: string, model?: string): Promise<{ ok: boolean; model?: string; error?: string }>;
+    testOpenRouterKey(apiKey: string, model?: string): Promise<{ ok: boolean; model?: string; error?: string }>;
+    listOpenRouterModels(apiKey?: string): Promise<Array<{ id: string; name: string; description?: string }>>;
     listModels(): Promise<AiModelInfo[]>;
     conversations(mode?: string): Promise<AiConversationSummary[]>;
     createConversation(title?: string, model?: string, mode?: string): Promise<AiConversationSummary>;
@@ -358,7 +369,8 @@ export interface MechStudyApi {
     pickFiles(): Promise<string[]>;
     add(items: CreateLectureInput[]): Promise<LectureRow[]>;
     updateProgress(id: number, patch: { lastPositionSec?: number; durationSec?: number; isWatched?: boolean }): Promise<LectureRow | undefined>;
-    updateMeta(id: number, patch: { title?: string; chapterName?: string; subjectId?: number | null; unitId?: number | null; semester?: number | null }): Promise<LectureRow | undefined>;
+    updateMeta(id: number, patch: { title?: string; chapterName?: string; subjectId?: number | null; unitId?: number | null; semester?: number | null; lessonOrder?: number }): Promise<LectureRow | undefined>;
+    reorder(lectureId: number, direction: 'up' | 'down'): Promise<LectureRow[]>;
     delete(id: number): Promise<boolean>;
     analyzeVideo(filePath: string): Promise<LectureVideoAnalysisResult>;
     onAnalyzeProgress(cb: (progress: LectureVideoAnalysisProgress) => void): Unsubscribe;
@@ -430,7 +442,10 @@ export interface MechStudyApi {
       exam_type?: string;
       semester?: number;
       unit_number?: number;
+      diagram_path?: string | null;
+      diagram_side?: 'front' | 'back';
     }): Promise<FlashcardItem>;
+    createDiagram(req: import('./types').CreateDiagramFlashcardRequest): Promise<FlashcardItem>;
     update(id: number, patch: Partial<Pick<FlashcardItem, 'title' | 'front' | 'back' | 'subject_name' | 'topic_name'>>): Promise<FlashcardItem>;
     delete(id: number): Promise<boolean>;
     review(id: number, rating: 'again' | 'hard' | 'good' | 'easy'): Promise<FlashcardItem>;
@@ -466,6 +481,9 @@ export interface MechStudyApi {
     compile(params: {
       title?: string;
       examTrack: 'RTU' | 'GATE';
+      subjectName?: string;
+      semester?: number;
+      includePredictedTopics?: boolean;
       formulas?: Array<{ title: string; topic: string; latex: string; conditions?: string }>;
       outPath: string;
     }): Promise<CheatSheetResult>;
@@ -526,5 +544,50 @@ export interface MechStudyApi {
     generateLicenseKeys(count?: number, note?: string): Promise<LicenseKeyRecord[]>;
     listLicenseKeys(): Promise<LicenseKeyRecord[]>;
     revokeLicense(userId: number): Promise<AppUser>;
+  };
+  whiteboard: {
+    generate(req: import('./types').WhiteboardGenerateRequest): Promise<import('./types').WhiteboardLessonRecord>;
+    list(filter?: { mode?: 'RTU' | 'GATE'; subjectId?: number }): Promise<import('./types').WhiteboardLessonRecord[]>;
+    get(id: number): Promise<import('./types').WhiteboardLessonRecord | null>;
+    delete(id: number): Promise<boolean>;
+    answerDoubt(req: import('./types').WhiteboardDoubtRequest): Promise<import('./types').WhiteboardDoubtResponse>;
+    exportPdf(lessonId: number, outPath: string): Promise<{ outPath: string; pages: number }>;
+    pickSavePath(defaultName?: string): Promise<string | null>;
+  };
+  sparkVoice: {
+    connect(opts: {
+      mode: 'narrate' | 'doubt';
+      subjectName: string;
+      unitNumber?: number | null;
+      topicTitle: string;
+      stepTitle?: string;
+      stepNarration?: string;
+    }): Promise<{ ok: boolean; model: string; voice: string }>;
+    narrate(opts: {
+      text: string;
+      subjectName: string;
+      unitNumber?: number | null;
+      topicTitle: string;
+      stepTitle?: string;
+    }): Promise<{ ok: boolean }>;
+    pushAudio(pcm16Base64: string): Promise<boolean>;
+    endAudio(): Promise<boolean>;
+    stop(): Promise<boolean>;
+    onEvent(cb: (ev: import('./types').SparkVoiceEvent) => void): Unsubscribe;
+  };
+  examPredictor: {
+    preview(opts: { examMode: 'RTU' | 'GATE'; subjectId: number | null; selectedUnits?: number[] }): Promise<import('./types').PredictedTopicSummary[]>;
+    generate(req: import('./types').ExamPredictorRequest): Promise<import('./types').PredictedMockPaper>;
+    grade(req: import('./types').GradePredictedMockRequest): Promise<import('./types').GradePredictedMockResult>;
+    exportPdf(paperId: number, savePath: string): Promise<string>;
+    pickSavePath(defaultName?: string): Promise<string | null>;
+  };
+  verifiedSolver: {
+    solve(req: import('./types').VerifiedSolverRequest): Promise<import('./types').VerifiedSolverResult>;
+  };
+  variations: {
+    generate(req: import('./types').SimilarVariationRequest): Promise<import('./types').SimilarVariationRecord>;
+    verify(variationId: number, studentAnswer: string): Promise<import('./types').VerifyVariationAnswerResult>;
+    list(examType?: 'RTU' | 'GATE', limit?: number): Promise<import('./types').SimilarVariationRecord[]>;
   };
 }

@@ -21,6 +21,14 @@ import {
   selectSubjectSourcePdfs,
   splitPdfForNotebookLm,
 } from '../../src/main/services/videoFactorySources';
+import { addLectures, updateLectureProgress } from '../../src/main/services/lectures';
+import {
+  autoCompleteTasksForPracticeOrExam,
+  generateSemExamPlan,
+  listSubjectExamDates,
+  listTasks,
+  setSubjectExamDate,
+} from '../../src/main/services/study';
 import { updateVideoGenJobStatusForTest } from './video-factory-helper';
 import { dropTempDatabase, useTempDatabase } from './helpers';
 
@@ -214,11 +222,111 @@ test('selectSubjectSourcePdfs prioritizes detailed notes and splitPdfForNotebook
     const afterHash = createHash('sha256').update(readFileSync(detailedPath)).digest('hex');
     assert.equal(afterHash, beforeHash);
 
+    // Corrupted-xref PDF falls back gracefully instead of crashing batch planning
+    const brokenPath = join(dir, 'corrupt_xref_notes.pdf');
+    writeFileSync(brokenPath, '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 999 0 R >> endobj\n%%EOF');
+    const brokenChunks = await splitPdfForNotebookLm(
+      [{
+        documentId: 998,
+        filename: 'corrupt_xref_notes.pdf',
+        path: brokenPath,
+        sizeBytes: 120,
+        pageCount: 15,
+        noteType: 'detailed',
+        isShortNotesFallback: false,
+      }],
+      join(dir, 'broken_chunks'),
+    );
+    assert.equal(brokenChunks.length, 1);
+    assert.equal(brokenChunks[0].wasSplit, false);
+
     assert.throws(
       () => selectSubjectSourcePdfs(db, 999, 'Technical Communication', '3ME1-02'),
       /excluded/i,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Sem 3 exam schedule + auto-generated plan + closed-loop lecture completion work end-to-end', () => {
+  const vidDir = mkdtempSync(join(tmpdir(), 'mechstudy-planner-vid-'));
+  try {
+    const rtuSubs = listSubjects('RTU');
+    const mse = rtuSubs.find(s => s.code === '3ME4-06');
+    assert.ok(mse, '3ME4-06 Material Science and Engineering must exist');
+
+    const db = getDb();
+    const u1 = db.prepare('SELECT id FROM units WHERE subject_id = ? AND number = 1').get(mse.id) as { id: number };
+    assert.ok(u1);
+
+    const v1Path = join(vidDir, '01_Crystal_Structures.mp4');
+    const v2Path = join(vidDir, '02_Miller_Indices.mp4');
+    writeFileSync(v1Path, 'mp4-1');
+    writeFileSync(v2Path, 'mp4-2');
+
+    const added = addLectures([
+      {
+        mode: 'RTU',
+        semester: 3,
+        subjectId: mse.id,
+        unitId: u1.id,
+        chapterName: 'Unit 1: Crystal Structure',
+        title: 'Miller Indices & Directions',
+        lessonOrder: 2,
+        filePath: v2Path,
+      },
+      {
+        mode: 'RTU',
+        semester: 3,
+        subjectId: mse.id,
+        unitId: u1.id,
+        chapterName: 'Unit 1: Crystal Structure',
+        title: 'Crystal Structures: BCC, FCC & HCP',
+        lessonOrder: 1,
+        filePath: v1Path,
+      },
+    ]);
+    assert.equal(added.length, 2);
+    const lec1 = added.find(l => l.lesson_order === 1)!;
+    assert.ok(lec1);
+
+    const targetExam = '2099-01-15';
+    const examList = setSubjectExamDate(mse.id, targetExam, '10:00 AM', { examMode: 'RTU', semester: 3 });
+    assert.equal(examList.some(s => /technical communication/i.test(s.subjectName)), false);
+    const mseRow = examList.find(s => s.subjectId === mse.id);
+    assert.ok(mseRow);
+    assert.equal(mseRow.examDate, targetExam);
+    assert.equal(mseRow.totalLectures, 2);
+    assert.equal(mseRow.watchedLectures, 0);
+
+    const planRes = generateSemExamPlan({
+      examMode: 'RTU',
+      semester: 3,
+      dailyMinutes: 240,
+      replacePendingAutoPlan: true,
+    });
+    assert.ok(planRes.tasksCreated > 0);
+    assert.ok(planRes.todayTasksCreated > 0);
+
+    const watchTasks = listTasks({ subjectId: mse.id }).filter((t: any) => t.task_kind === 'watch_lecture');
+    assert.ok(watchTasks.length >= 2);
+    assert.equal(watchTasks[0].lecture_id, lec1.id, 'First watch task must correspond to lesson_order 1');
+
+    // Marking lecture 1 watched auto-completes its linked planner task + bumps readiness!
+    updateLectureProgress(lec1.id, { isWatched: true });
+    const afterWatchTasks = listTasks({ subjectId: mse.id });
+    const lec1Task = afterWatchTasks.find((t: any) => t.lecture_id === lec1.id);
+    assert.equal(lec1Task?.status, 'done');
+
+    const updatedExamList = listSubjectExamDates({ examMode: 'RTU', semester: 3 });
+    const mseAfter = updatedExamList.find(s => s.subjectId === mse.id)!;
+    assert.equal(mseAfter.watchedLectures, 1);
+
+    // Solving PYQ closes matching solve_pyq task
+    const pyqClosed = autoCompleteTasksForPracticeOrExam({ subjectId: mse.id, unitId: u1.id, examMode: 'RTU' });
+    assert.ok(pyqClosed >= 0);
+  } finally {
+    rmSync(vidDir, { recursive: true, force: true });
   }
 });

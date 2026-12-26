@@ -25,6 +25,7 @@ import {
   type SystemBrowserInfo,
 } from './notebooklmSelectors';
 import {
+  buildAccountStagingDir,
   detectNotebookLmQuotaError,
   parseStudioArtifactLabel,
   sanitizePathSegment,
@@ -53,24 +54,71 @@ export class NotebookLmStepError extends Error {
   }
 }
 
-interface CdpTargetEntry {
-  id?: string;
-  type?: string;
-  url?: string;
-  title?: string;
+export interface NotebookLmAccountTarget {
+  accountId: number;
+  label: string;
+  profileDir: string;
+  preferredPort: number;
 }
 
-let activeCdpPort: number | null = null;
-let singletonBrowser: Browser | null = null;
-let singletonPort: number | null = null;
-let executionActive = false;
-let cdpMutexChain: Promise<void> = Promise.resolve();
+interface AccountCdpState {
+  accountId: number;
+  label: string;
+  profileDir: string;
+  preferredPort: number;
+  activePort: number | null;
+  browser: Browser | null;
+  attachedPort: number | null;
+  executionCount: number;
+  mutexChain: Promise<void>;
+}
 
-/** Serialize all CDP Browser operations so concurrent polls/jobs never fight over Chrome tabs. */
-function runWithCdpLock<T>(task: () => Promise<T>): Promise<T> {
-  const prev = cdpMutexChain;
+const accountCdpStates = new Map<number, AccountCdpState>();
+
+function resolveAccountTarget(target?: Partial<NotebookLmAccountTarget>): NotebookLmAccountTarget {
+  const accountId = target?.accountId && Number.isFinite(Number(target.accountId)) && Number(target.accountId) > 0
+    ? Number(target.accountId)
+    : 1;
+  const label = target?.label?.trim() || (accountId === 1 ? 'Account 1' : `Account ${accountId}`);
+  const profileDir = target?.profileDir?.trim()
+    ? target.profileDir.trim()
+    : getNlmProfileDir(accountId);
+  const preferredPort =
+    target?.preferredPort && Number.isInteger(Number(target.preferredPort)) && Number(target.preferredPort) > 0
+      ? Number(target.preferredPort)
+      : DEFAULT_NLM_CDP_PORT + (accountId - 1);
+  return { accountId, label, profileDir, preferredPort };
+}
+
+function getAccountCdpState(target?: Partial<NotebookLmAccountTarget>): AccountCdpState {
+  const resolved = resolveAccountTarget(target);
+  let state = accountCdpStates.get(resolved.accountId);
+  if (!state) {
+    state = {
+      accountId: resolved.accountId,
+      label: resolved.label,
+      profileDir: resolved.profileDir,
+      preferredPort: resolved.preferredPort,
+      activePort: null,
+      browser: null,
+      attachedPort: null,
+      executionCount: 0,
+      mutexChain: Promise.resolve(),
+    };
+    accountCdpStates.set(resolved.accountId, state);
+  } else {
+    state.label = resolved.label;
+    state.profileDir = resolved.profileDir;
+    state.preferredPort = resolved.preferredPort;
+  }
+  return state;
+}
+
+/** Serialize CDP operations per account so multiple Google accounts run in parallel without interfering. */
+function runWithAccountCdpLock<T>(state: AccountCdpState, task: () => Promise<T>): Promise<T> {
+  const prev = state.mutexChain;
   let release!: () => void;
-  cdpMutexChain = new Promise<void>((res) => {
+  state.mutexChain = new Promise<void>((res) => {
     release = res;
   });
   return prev.then(
@@ -84,10 +132,11 @@ function runWithCdpLock<T>(task: () => Promise<T>): Promise<T> {
   );
 }
 
-function logStep(stepMessage: string, onStatus?: (msg: string) => void): void {
+function logStep(stepMessage: string, onStatus?: (msg: string) => void, accountLabel?: string): void {
   const stepTagged = /^\d+\./.test(stepMessage) ? `Step ${stepMessage}` : stepMessage;
-  console.log(`[NLM] ${stepTagged}`);
-  onStatus?.(stepMessage);
+  const tag = accountLabel ? `[NLM:${accountLabel}]` : '[NLM]';
+  console.log(`${tag} ${stepTagged}`);
+  onStatus?.(accountLabel ? `[${accountLabel}] ${stepMessage}` : stepMessage);
 }
 
 export function getDownloadsVideoDir(): string {
@@ -99,10 +148,25 @@ export function getDownloadsVideoDir(): string {
 }
 
 export function isAutomationDownloadInProgress(): boolean {
-  return executionActive;
+  for (const state of accountCdpStates.values()) {
+    if (state.executionCount > 0) return true;
+  }
+  return false;
 }
 
-export function getNlmProfileDir(): string {
+export function getAccountDownloadStagingDir(accountId = 1): string {
+  const dir = buildAccountStagingDir(getDownloadsVideoDir(), accountId);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export function getNlmProfileDir(accountIndex = 1): string {
+  if (accountIndex > 1) {
+    return join(app.getPath('userData'), `${NLM_BROWSER_PROFILE_DIRNAME}-${accountIndex}`);
+  }
+
   const target = join(app.getPath('userData'), NLM_BROWSER_PROFILE_DIRNAME);
   const legacy = join(app.getPath('userData'), NLM_LEGACY_PROFILE_DIRNAME);
 
@@ -130,7 +194,7 @@ export function getNlmProfileDir(): string {
   return target;
 }
 
-function hasSavedProfileCookies(profileDir: string): boolean {
+export function hasSavedProfileCookies(profileDir: string): boolean {
   return (
     existsSync(join(profileDir, 'Default', 'Network', 'Cookies')) ||
     existsSync(join(profileDir, 'Default', 'Cookies')) ||
@@ -175,36 +239,48 @@ async function fetchCdpTargetsHttp(port: number): Promise<CdpTargetEntry[] | nul
   }
 }
 
-async function resolveLiveCdpPort(): Promise<number | null> {
-  if (singletonBrowser?.isConnected() && singletonPort) {
-    return singletonPort;
+interface CdpTargetEntry {
+  id?: string;
+  type?: string;
+  url?: string;
+  title?: string;
+}
+
+async function resolveLiveCdpPortForAccount(state: AccountCdpState): Promise<number | null> {
+  if (state.browser?.isConnected() && state.attachedPort) {
+    return state.attachedPort;
   }
 
-  const savedPort = Number(getSetting('notebooklm.lastCdpPort', '0')) || 0;
-  const candidatePorts = Array.from(
-    new Set([activeCdpPort, savedPort, DEFAULT_NLM_CDP_PORT, 9223].filter((p): p is number => p !== null && Number.isInteger(p) && p > 0)),
-  );
-  for (const port of candidatePorts) {
-    if (await probeCdpHttpVersion(port)) {
-      activeCdpPort = port;
-      return port;
-    }
-  }
-  activeCdpPort = null;
-
-  const activePortFile = join(getNlmProfileDir(), 'DevToolsActivePort');
+  const activePortFile = join(state.profileDir, 'DevToolsActivePort');
+  let portFromProfileFile: number | null = null;
   if (existsSync(activePortFile)) {
     try {
       const parsed = parseDevToolsActivePortText(readFileSync(activePortFile, 'utf8'));
-      if (parsed && (await probeCdpHttpVersion(parsed.port))) {
-        activeCdpPort = parsed.port;
-        return parsed.port;
-      }
+      if (parsed) portFromProfileFile = parsed.port;
     } catch {
       // ignore stale DevToolsActivePort file
     }
   }
 
+  const savedPrimaryPort =
+    state.accountId === 1 ? Number(getSetting('notebooklm.lastCdpPort', '0')) || 0 : 0;
+
+  // Strictly probe ONLY this account's own port candidates so Account 2 never latches onto Account 1
+  const candidatePorts = Array.from(
+    new Set(
+      [state.activePort, portFromProfileFile, state.preferredPort, savedPrimaryPort].filter(
+        (p): p is number => p !== null && Number.isInteger(p) && p > 0,
+      ),
+    ),
+  );
+
+  for (const port of candidatePorts) {
+    if (await probeCdpHttpVersion(port)) {
+      state.activePort = port;
+      return port;
+    }
+  }
+  state.activePort = null;
   return null;
 }
 
@@ -256,15 +332,15 @@ function ensureChromeProfileDownloadDirectory(profileDir: string, downloadDir: s
   }
 }
 
-async function getOrAttachSingletonBrowser(port: number): Promise<Browser> {
-  if (singletonBrowser && singletonBrowser.isConnected() && singletonPort === port) {
-    return singletonBrowser;
+async function getOrAttachAccountBrowser(state: AccountCdpState, port: number): Promise<Browser> {
+  if (state.browser && state.browser.isConnected() && state.attachedPort === port) {
+    return state.browser;
   }
 
-  if (singletonBrowser) {
-    await singletonBrowser.close().catch(() => {});
-    singletonBrowser = null;
-    singletonPort = null;
+  if (state.browser) {
+    await state.browser.close().catch(() => {});
+    state.browser = null;
+    state.attachedPort = null;
   }
 
   const endpoint = `http://127.0.0.1:${port}`;
@@ -273,24 +349,26 @@ async function getOrAttachSingletonBrowser(port: number): Promise<Browser> {
   }
 
   const browser = await chromium.connectOverCDP(endpoint, { timeout: 12_000 });
-  singletonBrowser = browser;
-  singletonPort = port;
-  activeCdpPort = port;
-  setSetting('notebooklm.lastCdpPort', String(port));
+  state.browser = browser;
+  state.attachedPort = port;
+  state.activePort = port;
+  if (state.accountId === 1) {
+    setSetting('notebooklm.lastCdpPort', String(port));
+  }
 
-  // Force Chrome CDP downloads straight into Downloads\video without detaching the CDP session
-  const downloadsVideoDir = getDownloadsVideoDir();
-  mkdirSync(downloadsVideoDir, { recursive: true });
+  // Isolate Chrome CDP downloads per account inside Downloads\video\_incoming\acct_<id>
+  const captureDir = getAccountDownloadStagingDir(state.accountId);
+  mkdirSync(captureDir, { recursive: true });
   let keepAliveCdp: any = null;
   try {
     keepAliveCdp = await browser.newBrowserCDPSession();
     await keepAliveCdp.send('Browser.setDownloadBehavior', {
       behavior: 'allow',
-      downloadPath: downloadsVideoDir,
+      downloadPath: captureDir,
       eventsEnabled: true,
     });
   } catch (err) {
-    console.warn('[notebooklm] Browser.setDownloadBehavior attach notice:', err instanceof Error ? err.message : String(err));
+    console.warn(`[notebooklm:${state.label}] Browser.setDownloadBehavior attach notice:`, err instanceof Error ? err.message : String(err));
   }
 
   browser.on('disconnected', () => {
@@ -298,23 +376,31 @@ async function getOrAttachSingletonBrowser(port: number): Promise<Browser> {
       void keepAliveCdp.detach().catch(() => {});
       keepAliveCdp = null;
     }
-    if (singletonBrowser === browser) {
-      singletonBrowser = null;
-      singletonPort = null;
-      activeCdpPort = null;
+    if (state.browser === browser) {
+      state.browser = null;
+      state.attachedPort = null;
+      state.activePort = null;
     }
   });
 
   return browser;
 }
 
-export async function disconnectNotebookLmCdp(): Promise<void> {
-  if (singletonBrowser) {
-    const b = singletonBrowser;
-    singletonBrowser = null;
-    singletonPort = null;
-    // In CDP mode, close() disconnects Playwright gracefully without closing Chrome/Edge
-    await b.close().catch(() => {});
+export async function disconnectNotebookLmCdp(accountId?: number): Promise<void> {
+  const targets =
+    accountId != null
+      ? ([accountCdpStates.get(accountId)].filter(Boolean) as AccountCdpState[])
+      : Array.from(accountCdpStates.values());
+
+  for (const state of targets) {
+    if (state.browser) {
+      const b = state.browser;
+      state.browser = null;
+      state.attachedPort = null;
+      state.activePort = null;
+      // In CDP mode, close() disconnects Playwright gracefully without closing Chrome/Edge
+      await b.close().catch(() => {});
+    }
   }
 }
 
@@ -363,7 +449,7 @@ async function failWithDiagnostic(
  * `127.0.0.1` and dedicated `--user-data-dir` (zero automation flags so Google Sign-In works natively).
  * NEVER reloads or navigates an already-open NotebookLM/Google Auth tab.
  */
-async function launchOrReuseSystemBrowser(): Promise<{
+async function launchOrReuseSystemBrowserForAccount(state: AccountCdpState): Promise<{
   port: number;
   browserInfo: SystemBrowserInfo;
 }> {
@@ -374,10 +460,10 @@ async function launchOrReuseSystemBrowser(): Promise<{
     );
   }
 
-  const profileDir = getNlmProfileDir();
+  const profileDir = state.profileDir;
   mkdirSync(profileDir, { recursive: true });
 
-  const existingPort = await resolveLiveCdpPort();
+  const existingPort = await resolveLiveCdpPortForAccount(state);
   if (existingPort) {
     // Check targets passively first — never navigate/reload if NotebookLM or Accounts tab already exists
     const targets = await fetchCdpTargetsHttp(existingPort);
@@ -388,8 +474,8 @@ async function launchOrReuseSystemBrowser(): Promise<{
     );
 
     if (!hasRelevantTab) {
-      await runWithCdpLock(async () => {
-        const browser = await getOrAttachSingletonBrowser(existingPort);
+      await runWithAccountCdpLock(state, async () => {
+        const browser = await getOrAttachAccountBrowser(state, existingPort);
         const ctx = browser.contexts()[0];
         if (!ctx) return;
         const blankPage =
@@ -402,9 +488,9 @@ async function launchOrReuseSystemBrowser(): Promise<{
     return { port: existingPort, browserInfo };
   }
 
-  const port = await pickFreeLoopbackPort(DEFAULT_NLM_CDP_PORT);
-  ensureChromeProfileDownloadDirectory(profileDir, getDownloadsVideoDir());
-  console.log(`[notebooklm] Launching ${browserInfo.browser} cleanly on 127.0.0.1:${port} (profile=${profileDir})`);
+  const port = await pickFreeLoopbackPort(state.preferredPort || DEFAULT_NLM_CDP_PORT);
+  ensureChromeProfileDownloadDirectory(profileDir, getAccountDownloadStagingDir(state.accountId));
+  console.log(`[notebooklm:${state.label}] Launching ${browserInfo.browser} cleanly on 127.0.0.1:${port} (profile=${profileDir})`);
   const child = spawn(
     browserInfo.executablePath,
     [
@@ -424,14 +510,14 @@ async function launchOrReuseSystemBrowser(): Promise<{
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (await probeCdpHttpVersion(port)) {
-      activeCdpPort = port;
+      state.activePort = port;
       return { port, browserInfo };
     }
     await new Promise(r => setTimeout(r, 300));
   }
 
   throw new Error(
-    `Launched ${browserInfo.browser === 'edge' ? 'Microsoft Edge' : 'Google Chrome'}, but its local CDP endpoint on 127.0.0.1:${port} did not become ready in time. Close any stale Chrome/Edge windows using "${profileDir}" and try again.`,
+    `Launched ${browserInfo.browser === 'edge' ? 'Microsoft Edge' : 'Google Chrome'} for ${state.label}, but its local CDP endpoint on 127.0.0.1:${port} did not become ready in time. Close any stale browser windows using "${profileDir}" and try again.`,
   );
 }
 
@@ -495,18 +581,20 @@ async function inspectTabAuthState(page: Page): Promise<{
   return { signedIn, url };
 }
 
-export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus> {
+export async function checkNotebookLmAuthStatus(
+  accountTarget?: Partial<NotebookLmAccountTarget>,
+): Promise<NotebookLmAuthStatus> {
   const now = new Date().toISOString();
-  const profileDir = getNlmProfileDir();
+  const state = getAccountCdpState(accountTarget);
+  const profileDir = state.profileDir;
   const detected = detectSystemChromiumBinary();
   const savedBrowser = getSetting('notebooklm.systemBrowser', '') as 'chrome' | 'edge' | '';
   const browserKind = detected?.browser ?? (savedBrowser === 'chrome' || savedBrowser === 'edge' ? savedBrowser : null);
   const browserLabel = browserKind === 'edge' ? 'Microsoft Edge' : 'Google Chrome';
 
-  const livePort = await resolveLiveCdpPort();
+  const livePort = await resolveLiveCdpPortForAccount(state);
   if (livePort) {
-    // If automation job is actively owning CDP right now, never interfere with its lock or tabs
-    if (executionActive) {
+    if (state.executionCount > 0) {
       return {
         signedIn: true,
         windowOpen: true,
@@ -517,7 +605,7 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
         currentUrl: NOTEBOOKLM_ORIGIN,
         lastCheckedAt: now,
         backend: 'chrome_cdp',
-        note: `Video generation active inside ${browserLabel} on 127.0.0.1:${livePort}.`,
+        note: `Video generation active for ${state.label} inside ${browserLabel} on 127.0.0.1:${livePort}.`,
       };
     }
 
@@ -539,14 +627,14 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
           currentUrl: authTab?.url || pageTargets[0]?.url || null,
           lastCheckedAt: now,
           backend: 'chrome_cdp',
-          note: `Waiting for sign-in in ${browserLabel}... Finish logging into your Google account cleanly without closing Chrome/Edge.`,
+          note: `Waiting for ${state.label} sign-in in ${browserLabel}... Finish logging into Google without closing the window.`,
         };
       }
 
-      // Step 2: Settled on https://notebooklm.google.com — attach once via singleton mutex and inspect DOM passively
+      // Step 2: Settled on https://notebooklm.google.com — attach once via per-account mutex and inspect DOM passively
       try {
-        const inspected = await runWithCdpLock(async () => {
-          const browser = await getOrAttachSingletonBrowser(livePort);
+        const inspected = await runWithAccountCdpLock(state, async () => {
+          const browser = await getOrAttachAccountBrowser(state, livePort);
           const allPages = browser.contexts().flatMap(c => c.pages());
           const targetPage =
             allPages.find(p => evaluateNotebookLmPageUrl(p.url()) === 'signed_in') || allPages[0];
@@ -555,8 +643,10 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
         });
 
         if (inspected.signedIn) {
-          setSetting('notebooklm.systemSignedIn', 'true');
-          if (browserKind) setSetting('notebooklm.systemBrowser', browserKind);
+          if (state.accountId === 1) {
+            setSetting('notebooklm.systemSignedIn', 'true');
+            if (browserKind) setSetting('notebooklm.systemBrowser', browserKind);
+          }
           return {
             signedIn: true,
             windowOpen: true,
@@ -567,7 +657,7 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
             currentUrl: inspected.url,
             lastCheckedAt: now,
             backend: 'chrome_cdp',
-            note: `Signed in via real ${browserLabel} (${inspected.url}). Ready for automated Video Overview creation.`,
+            note: `${state.label} signed in via real ${browserLabel}. Ready for automated Video Overview creation.`,
           };
         }
 
@@ -581,7 +671,7 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
           currentUrl: inspected.url || nlmTab.url || null,
           lastCheckedAt: now,
           backend: 'chrome_cdp',
-          note: `Waiting for NotebookLM workspace to finish loading in ${browserLabel}...`,
+          note: `Waiting for NotebookLM workspace (${state.label}) to finish loading in ${browserLabel}...`,
         };
       } catch {
         // Fallback smoothly if tab transitioned cleanly mid-check
@@ -590,7 +680,8 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
   }
 
   const persistedSignedIn =
-    getSetting('notebooklm.systemSignedIn', 'false') === 'true' && hasSavedProfileCookies(profileDir);
+    hasSavedProfileCookies(profileDir) &&
+    (state.accountId > 1 || getSetting('notebooklm.systemSignedIn', 'false') === 'true');
 
   if (persistedSignedIn) {
     return {
@@ -603,7 +694,7 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
       currentUrl: NOTEBOOKLM_ORIGIN,
       lastCheckedAt: now,
       backend: 'chrome_cdp',
-      note: `Saved ${browserLabel} profile ready (cookies persist in nlm-browser-profile). Launches automatically during video generation.`,
+      note: `${state.label} (${browserLabel}) profile ready — launches automatically during video generation.`,
     };
   }
 
@@ -618,19 +709,22 @@ export async function checkNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus>
     lastCheckedAt: now,
     backend: 'chrome_cdp',
     note: detected
-      ? `Click "Sign in to NotebookLM" to open ${browserLabel} and sign in with Google once.`
+      ? `Click Sign In for ${state.label} to open ${browserLabel} on 127.0.0.1:${state.preferredPort} and log in with Google once.`
       : 'Install Google Chrome or Microsoft Edge on Windows to sign in to NotebookLM.',
   };
 }
 
-export async function openNotebookLmLoginWindow(): Promise<NotebookLmAuthStatus> {
-  await launchOrReuseSystemBrowser();
-  const status = await checkNotebookLmAuthStatus();
+export async function openNotebookLmLoginWindow(
+  accountTarget?: Partial<NotebookLmAccountTarget>,
+): Promise<NotebookLmAuthStatus> {
+  const state = getAccountCdpState(accountTarget);
+  await launchOrReuseSystemBrowserForAccount(state);
+  const status = await checkNotebookLmAuthStatus(state);
   if (!status.signedIn) {
     return {
       ...status,
       waitingForSignIn: true,
-      note: `Waiting for sign-in in ${status.systemBrowser === 'edge' ? 'Microsoft Edge' : 'Google Chrome'}...`,
+      note: `Waiting for ${state.label} sign-in in ${status.systemBrowser === 'edge' ? 'Microsoft Edge' : 'Google Chrome'}...`,
     };
   }
   return status;
@@ -1475,12 +1569,13 @@ async function hoverAndDownloadStudioCard(opts: {
   cdpSession: CDPSession;
   card: ScannedStudioArtifact;
   destDir: string;
+  captureDownloadDir?: string;
   preferredFilename?: string;
   signal?: AbortSignal;
   onStatus?: (msg: string) => void;
 }): Promise<string> {
   const { page, cdpSession, card, destDir, signal } = opts;
-  const downloadsVideoDir = getDownloadsVideoDir();
+  const downloadsVideoDir = opts.captureDownloadDir || getAccountDownloadStagingDir(1);
   mkdirSync(downloadsVideoDir, { recursive: true });
   await mkdir(destDir, { recursive: true });
 
@@ -1718,16 +1813,17 @@ async function hoverAndDownloadStudioCard(opts: {
   }
 }
 
-/** Shared helper to attach Chrome CDP, ensure DownloadBehavior points to Downloads\video, and open the target notebook. */
+/** Shared helper to attach Chrome CDP for a specific account, set isolated staging downloads, and open the target notebook. */
 async function ensureNotebookSessionPage(opts: {
+  state: AccountCdpState;
   notebookName: string;
   notebookUrl?: string | null;
   createIfMissing: boolean;
   signal?: AbortSignal;
   onNotebookUrl?: (url: string) => void;
   onStatus?: (msg: string) => void;
-}): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession; notebookUrl: string }> {
-  const { signal } = opts;
+}): Promise<{ browser: Browser; page: Page; cdpSession: CDPSession; notebookUrl: string; captureDownloadDir: string }> {
+  const { state, signal } = opts;
   const checkAborted = () => {
     if (signal?.aborted) {
       throw new NotebookLmStepError('ABORTED', 'NotebookLM operation cancelled by user.');
@@ -1735,35 +1831,35 @@ async function ensureNotebookSessionPage(opts: {
   };
   checkAborted();
 
-  const downloadsVideoDir = getDownloadsVideoDir();
-  mkdirSync(downloadsVideoDir, { recursive: true });
+  const captureDownloadDir = getAccountDownloadStagingDir(state.accountId);
+  mkdirSync(captureDownloadDir, { recursive: true });
 
-  let port = await resolveLiveCdpPort();
+  let port = await resolveLiveCdpPortForAccount(state);
   if (!port) {
     const savedOk =
-      getSetting('notebooklm.systemSignedIn', 'false') === 'true' &&
-      hasSavedProfileCookies(getNlmProfileDir());
+      hasSavedProfileCookies(state.profileDir) &&
+      (state.accountId > 1 || getSetting('notebooklm.systemSignedIn', 'false') === 'true');
     if (!savedOk) {
       throw new NotebookLmStepError(
         'AUTH_REQUIRED',
-        'Google NotebookLM sign-in required. Click "Sign in to NotebookLM" to sign in once via Chrome/Edge.',
+        `Google NotebookLM sign-in required for ${state.label}. Sign in once via Chrome/Edge in Video Factory.`,
       );
     }
-    logStep('1. Launching signed-in Chrome/Edge profile...', opts.onStatus);
-    const launched = await launchOrReuseSystemBrowser();
+    logStep('1. Launching signed-in Chrome/Edge profile...', opts.onStatus, state.label);
+    const launched = await launchOrReuseSystemBrowserForAccount(state);
     port = launched.port;
   }
 
-  const browser = await getOrAttachSingletonBrowser(port);
+  const browser = await getOrAttachAccountBrowser(state, port);
   const ctx = browser.contexts()[0];
   if (!ctx) {
-    throw new NotebookLmStepError('MANUAL_ASSIST', 'Could not attach to Chrome/Edge browser context over 127.0.0.1 CDP.');
+    throw new NotebookLmStepError('MANUAL_ASSIST', `Could not attach to Chrome/Edge context for ${state.label} on 127.0.0.1:${port}.`);
   }
 
   const cdpSession = await browser.newBrowserCDPSession();
   await cdpSession.send('Browser.setDownloadBehavior', {
     behavior: 'allow',
-    downloadPath: downloadsVideoDir,
+    downloadPath: captureDownloadDir,
     eventsEnabled: true,
   });
 
@@ -1789,7 +1885,7 @@ async function ensureNotebookSessionPage(opts: {
   }
 
   await waitForNotebookHomeSettled(page, signal);
-  logStep('1. Connected to signed-in Chrome', opts.onStatus);
+  logStep('1. Connected to signed-in Chrome', opts.onStatus, state.label);
   checkAborted();
 
   let currentUrl = page.url();
@@ -1800,7 +1896,7 @@ async function ensureNotebookSessionPage(opts: {
       .first();
 
     if (await existingCard.isVisible().catch(() => false)) {
-      logStep(`2. Opening existing notebook "${opts.notebookName}"`, opts.onStatus);
+      logStep(`2. Opening existing notebook "${opts.notebookName}"`, opts.onStatus, state.label);
       const primaryLink = existingCard.locator('a[href*="/notebook/"], a.primary-action-button').first();
       if ((await primaryLink.count().catch(() => 0)) > 0) {
         await primaryLink.click({ force: true, timeout: 8000 }).catch(async () => {
@@ -1812,7 +1908,7 @@ async function ensureNotebookSessionPage(opts: {
       await page.waitForURL(/\/notebook\//, { timeout: 25_000 }).catch(() => {});
       await page.waitForLoadState('domcontentloaded', { timeout: 15_000 }).catch(() => {});
     } else if (opts.createIfMissing) {
-      logStep(`2. Creating notebook "${opts.notebookName}"`, opts.onStatus);
+      logStep(`2. Creating notebook "${opts.notebookName}"`, opts.onStatus, state.label);
       const createRoleBtn = page.getByRole('button', { name: /new notebook|create new|create notebook/i }).first();
       await createRoleBtn.waitFor({ state: 'visible', timeout: 12_000 }).catch(() => {});
       let created = false;
@@ -1846,7 +1942,7 @@ async function ensureNotebookSessionPage(opts: {
         page,
         'MANUAL_ASSIST',
         'openExistingNotebookForSweep',
-        `Could not find NotebookLM notebook "${opts.notebookName}" on home page.`,
+        `Could not find NotebookLM notebook "${opts.notebookName}" on home page for ${state.label}.`,
       );
     }
 
@@ -1869,13 +1965,14 @@ async function ensureNotebookSessionPage(opts: {
   await page.locator('artifact-library-item, [data-testid="create-artifact-tile"]').first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(1200);
 
-  return { browser, page, cdpSession, notebookUrl: page.url() || currentUrl };
+  return { browser, page, cdpSession, notebookUrl: page.url() || currentUrl, captureDownloadDir };
 }
 
 /** Sweep every completed ready Studio card on the currently open page (hover -> More -> Download). */
 async function sweepReadyCardsOnOpenPage(opts: {
   page: Page;
   cdpSession: CDPSession;
+  captureDownloadDir?: string;
   knownSignatures: Set<string>;
   stagingDir: string;
   signal?: AbortSignal;
@@ -1911,6 +2008,7 @@ async function sweepReadyCardsOnOpenPage(opts: {
         cdpSession,
         card,
         destDir: stagingDir,
+        captureDownloadDir: opts.captureDownloadDir,
         signal,
         onStatus: opts.onStatus,
       });
@@ -1977,6 +2075,7 @@ async function sweepReadyCardsOnOpenPage(opts: {
 export async function runNotebookLmReadySweep(opts: {
   notebookName: string;
   notebookUrl?: string | null;
+  accountTarget?: Partial<NotebookLmAccountTarget>;
   knownSignatures: Set<string>;
   stagingDir?: string;
   signal?: AbortSignal;
@@ -1984,11 +2083,13 @@ export async function runNotebookLmReadySweep(opts: {
   onStatus?: (msg: string) => void;
   onCardDownloaded: (payload: SweptCardDownloadPayload) => Promise<{ filePath: string; lectureId?: number; unitNumber?: number | null }>;
 }): Promise<SyncReadyVideosResult> {
-  return runWithCdpLock(async () => {
-    executionActive = true;
+  const state = getAccountCdpState(opts.accountTarget);
+  return runWithAccountCdpLock(state, async () => {
+    state.executionCount++;
     let cdpSession: CDPSession | null = null;
     try {
       const session = await ensureNotebookSessionPage({
+        state,
         notebookName: opts.notebookName,
         notebookUrl: opts.notebookUrl,
         createIfMissing: false,
@@ -1997,11 +2098,12 @@ export async function runNotebookLmReadySweep(opts: {
         onStatus: opts.onStatus,
       });
       cdpSession = session.cdpSession;
-      const stagingDir = opts.stagingDir || join(getDownloadsVideoDir(), '_incoming');
-      logStep(`Sweeping ready Studio videos in "${opts.notebookName}"...`, opts.onStatus);
+      const stagingDir = opts.stagingDir || join(session.captureDownloadDir, 'swept');
+      logStep(`Sweeping ready Studio videos in "${opts.notebookName}"...`, opts.onStatus, state.label);
       return await sweepReadyCardsOnOpenPage({
         page: session.page,
         cdpSession,
+        captureDownloadDir: session.captureDownloadDir,
         knownSignatures: opts.knownSignatures,
         stagingDir,
         signal: opts.signal,
@@ -2009,7 +2111,7 @@ export async function runNotebookLmReadySweep(opts: {
         onCardDownloaded: opts.onCardDownloaded,
       });
     } finally {
-      executionActive = false;
+      state.executionCount = Math.max(0, state.executionCount - 1);
       if (cdpSession) {
         await cdpSession.detach().catch(() => {});
       }
@@ -2028,12 +2130,12 @@ export interface ExecuteNotebookLmVideoResult {
 
 /**
  * Automate NotebookLM Studio -> Video Overview generation + `.mp4` download via real Chrome/Edge over CDP.
- * Decouples generation from download (`onReadyToDownload`), sweeps missed/finished cards before queueing
- * new ones, waits for in-progress Studio cards first, and uses hover-to-reveal `⋮` -> `Download`.
+ * Supports isolated per-account Chrome profiles & loopback CDP ports for parallel workers + instant failover.
  */
 export async function executeNotebookLmVideoItem(opts: {
   notebookName: string;
   notebookUrl?: string | null;
+  accountTarget?: Partial<NotebookLmAccountTarget>;
   chunks: VideoGenChunkInfo[];
   videoTitle: string;
   outputFilename?: string;
@@ -2058,14 +2160,15 @@ export async function executeNotebookLmVideoItem(opts: {
   };
   checkAborted();
 
-  return runWithCdpLock(async () => {
-    executionActive = true;
+  const state = getAccountCdpState(opts.accountTarget);
+  return runWithAccountCdpLock(state, async () => {
+    state.executionCount++;
     let cdpSession: CDPSession | null = null;
     const knownSignatures = opts.knownSignatures ?? new Set<string>();
-    const stagingDir = join(getDownloadsVideoDir(), '_incoming');
 
     try {
       const session = await ensureNotebookSessionPage({
+        state,
         notebookName: opts.notebookName,
         notebookUrl: opts.notebookUrl,
         createIfMissing: true,
@@ -2073,7 +2176,8 @@ export async function executeNotebookLmVideoItem(opts: {
         onNotebookUrl: opts.onNotebookUrl,
         onStatus: opts.onStatus,
       });
-      const { page } = session;
+      const { page, captureDownloadDir } = session;
+      const stagingDir = join(captureDownloadDir, 'swept');
       cdpSession = session.cdpSession;
       let currentUrl = session.notebookUrl;
 
@@ -2114,6 +2218,7 @@ export async function executeNotebookLmVideoItem(opts: {
         const preSweep = await sweepReadyCardsOnOpenPage({
           page,
           cdpSession,
+          captureDownloadDir,
           knownSignatures,
           stagingDir,
           signal,
@@ -2130,7 +2235,7 @@ export async function executeNotebookLmVideoItem(opts: {
 
       let preScan = await scanStudioArtifacts(page);
       if (preScan.generatingCount > 0) {
-        logStep('Waiting for active NotebookLM Studio video to finish first...', opts.onStatus);
+        logStep('Waiting for active NotebookLM Studio video to finish first...', opts.onStatus, state.label);
         const activeWaitDeadline = Date.now() + 14 * 60 * 1000;
         const beforeActiveReady = new Set(preScan.readyCards.map(c => c.signature));
         while (Date.now() < activeWaitDeadline) {
@@ -2142,6 +2247,7 @@ export async function executeNotebookLmVideoItem(opts: {
               const postActiveSweep = await sweepReadyCardsOnOpenPage({
                 page,
                 cdpSession,
+                captureDownloadDir,
                 knownSignatures,
                 stagingDir,
                 signal,
@@ -2168,7 +2274,7 @@ export async function executeNotebookLmVideoItem(opts: {
       // Step 5: Open Studio -> Video Overview Explainer -> Custom Visual Style -> Customised Topic
       const targetFormat: VideoFactoryFormat = opts.videoFormat ?? 'explainer';
       const fmtDisplay = targetFormat.charAt(0).toUpperCase() + targetFormat.slice(1);
-      logStep(`5. Opening Video Overview (${fmtDisplay})`, opts.onStatus);
+      logStep(`5. Opening Video Overview (${fmtDisplay})`, opts.onStatus, state.label);
       const injected = await openVideoOverviewCustomizeAndInject(
         page,
         opts.promptText,
@@ -2276,7 +2382,7 @@ export async function executeNotebookLmVideoItem(opts: {
       }
 
       // Step 6: Wait passively for newly generated Video Overview card to complete
-      logStep('6. Generating video...', opts.onStatus);
+      logStep('6. Generating video...', opts.onStatus, state.label);
       const genStartedAt = Date.now();
       let lastGenUpdateAt = Date.now();
       const ceilingMs = 14 * 60 * 1000;
@@ -2315,7 +2421,7 @@ export async function executeNotebookLmVideoItem(opts: {
         if (Date.now() - lastGenUpdateAt >= 18_000) {
           lastGenUpdateAt = Date.now();
           const secs = Math.round((Date.now() - genStartedAt) / 1000);
-          opts.onStatus?.(`6. Generating video... (${secs}s elapsed)`);
+          opts.onStatus?.(`[${state.label}] 6. Generating video... (${secs}s elapsed)`);
         }
 
         await new Promise<void>((resolveSleep) => {
@@ -2349,7 +2455,7 @@ export async function executeNotebookLmVideoItem(opts: {
 
       // Decouple Generation from Download cleanly: mark ready_to_download BEFORE triggering Chrome download!
       opts.onReadyToDownload?.(finalCard.signature);
-      logStep('7. Downloading .mp4 to Video folder', opts.onStatus);
+      logStep('7. Downloading .mp4 to Video folder', opts.onStatus, state.label);
 
       const targetFilename =
         opts.outputFilename && opts.outputFilename.toLowerCase().endsWith('.mp4')
@@ -2360,6 +2466,7 @@ export async function executeNotebookLmVideoItem(opts: {
         cdpSession,
         card: finalCard,
         destDir: opts.outputDir,
+        captureDownloadDir,
         preferredFilename: targetFilename,
         signal,
         onStatus: opts.onStatus,
@@ -2375,7 +2482,7 @@ export async function executeNotebookLmVideoItem(opts: {
         throw new NotebookLmStepError('MANUAL_ASSIST', 'Downloaded video file was empty.');
       }
 
-      console.log(`[notebooklm] Saved Video Overview cleanly: ${validated} (${finalCard.signature})`);
+      console.log(`[notebooklm:${state.label}] Saved Video Overview cleanly: ${validated} (${finalCard.signature})`);
       return {
         outcome: 'generated',
         notebookUrl: page.url() || currentUrl,
@@ -2385,11 +2492,11 @@ export async function executeNotebookLmVideoItem(opts: {
         artifactDuration: finalCard.duration,
       };
     } finally {
-      executionActive = false;
+      state.executionCount = Math.max(0, state.executionCount - 1);
       if (cdpSession) {
         await cdpSession.detach().catch(() => {});
       }
-      // Keep singletonBrowser connected cleanly across queued items (closed on app before-quit)
+      // Keep per-account browser connected cleanly across queued items (closed on app before-quit)
     }
   });
 }

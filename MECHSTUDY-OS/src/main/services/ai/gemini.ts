@@ -1697,6 +1697,54 @@ STRICT RULES:
   }
 }
 
+/**
+ * Generate a structured JSON string directly through Gemini (`v1beta`) with
+ * `gemini-2.5-flash -> gemini-2.5-flash-lite` automatic retry/fallback.
+ * Used for Whiteboard / PYQ generation fallback whenever OpenRouter hits free daily limits.
+ */
+export async function generateStructuredJsonWithGemini(opts: {
+  prompt: string;
+  systemPrompt?: string;
+  temperature?: number;
+  maxTokens?: number;
+  apiKey?: string;
+  model?: string;
+  timeoutMs?: number;
+}): Promise<string> {
+  const key = getEffectiveApiKey(opts.apiKey);
+  if (!key) {
+    throw new Error('Google AI Studio API Key is not configured.');
+  }
+  const ai = getGeminiClient(key);
+  const preferredModel = normalizeGeminiModel(opts.model || getAiSettings().selectedModel || 'gemini-2.5-flash');
+
+  return retryGeminiOperation(
+    async (activeModel) => {
+      const response = await ai.models.generateContent({
+        model: activeModel,
+        contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
+        config: {
+          ...(opts.systemPrompt ? { systemInstruction: opts.systemPrompt } : {}),
+          temperature: opts.temperature ?? 0.2,
+          maxOutputTokens: opts.maxTokens ?? 8192,
+          responseMimeType: 'application/json',
+        },
+      });
+      const text = String(response?.text || '').trim();
+      if (!text) {
+        throw new Error(`Gemini (${activeModel}) returned an empty JSON completion.`);
+      }
+      return text;
+    },
+    {
+      preferredModel,
+      timeoutMs: opts.timeoutMs ?? 55_000,
+      maxRetriesPerModel: 2,
+      label: 'Gemini structured JSON generation',
+    },
+  );
+}
+
 
 
 

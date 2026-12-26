@@ -36,7 +36,9 @@ backups/
 exports/
 scratch/
 nlm-chrome-profile/
+nlm-chrome-profile*/
 nlm-browser-profile/
+nlm-browser-profile*/
 
 # ------------------------------------------------------------------------------
 # 3. AI Models & Large Weights

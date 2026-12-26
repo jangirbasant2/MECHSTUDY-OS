@@ -2,7 +2,7 @@
 
 > **The Offline-First Academic Workspace & AI Study Brain for GATE Mechanical & IIT JEE Advanced**
 
-[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/jangirbasant2/MECHSTUDY-OS/releases)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](https://github.com/jangirbasant2/MECHSTUDY-OS/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64-0078D6.svg)]()
 [![Electron](https://img.shields.io/badge/Electron-45.0.0-47848F.svg)]()
@@ -19,12 +19,12 @@ It pairs an interactive PDF reader with real visual sticky notes, an offline SQL
 ## ⚡ Key Highlights
 
 - **🔄 Strict RTU ⟷ GATE Isolation:** Dedicated RTU (Semesters 1–8 B.Tech Mechanical) and GATE ME tracks with isolated mastery, formulas, exams, lectures, and analytics. Technical Communication (`3ME1-02`/`4ME1-02`) is strictly excluded everywhere.
-- **🎬 Auto-Lecture Video Factory (Gemini + NotebookLM Chrome CDP):** Smart library source selector (preferring detailed notes), non-destructive `pdf-lib` chunk splitting, granular 100% syllabus topic planning with dual **Topic + Custom Visual Style** prompts (live visual movement, worked numerical examples, closing PYQ), hover-to-reveal Studio download sweep into `Downloads\video`, automatic Lectures import, **Active Queue vs. History** tabs (default last-5 auto-prune), centralized **Settings → Video Factory** (`Explainer` / `Short` / `Cinematic`), and exact NotebookLM reset-time auto-resume.
-- **📚 3-Level Drill-Down Lectures UI:** Navigate `Subjects → Units → Topic Videos` with interactive breadcrumbs, unit completion bars, syllabus coverage badges (`Sufficient` / `Additional Theory Needed`), and Focus/DND video playback (`mechstudy://video/:id`).
+- **🧑‍🏫 BKP + GP Sir Hybrid Pencil Whiteboard & Spark `Leda` Live Voice:** Dedicated **OpenRouter** (`openrouter.ai`) teaching engine synced beat-by-beat with Gemini Live **Leda** voice on a Dark-Mode-first chalkboard (`#0B1120`), supporting live board mutations (`erase_region`, `circle_and_link`, `comparison_grid_2x2`, `pause_for_student`), BKP Hinglish intuition -> exam-ready English definitions, GP Sir question-first Math pre-checks, strict SI conversion discipline, and re-verified solved PYQs (`Verified Answer ✓`).
+- **🎬 Multi-Account Fast Video Factory (Gemini + NotebookLM Chrome CDP):** Parallel Chrome pool (`127.0.0.1`), **Exam-Sprint** (~12–15 Explainer videos/subject) vs **Deep** mode, dual Topic + Custom Visual Style prompts, hover download sweep into `Downloads\video`, Active Queue vs. History tabs, and exact reset-time auto-resume.
+- **📚 3-Level Learning-Ordered Lectures UI:** Navigate `Subjects → Units → Topic Videos` strictly ordered by `lesson_order`, with interactive breadcrumbs, Continue Watching card, coverage verdicts, and Focus/DND video playback (`mechstudy://video/:id`).
+- **🎯 Solvely-Style Solver, Exam Predictor & Last-Night Cheat Sheet:** 5-Block Verified Numerical Solver, PYQ-weighted Tiered Exam Predictor, Practice Similar Variation, Diagram-Aware Flashcards, and Last-Night Cheat Sheet PDF export.
 - **🔒 Zero-Modification Offline PDF Core & FTS5 Search:** All notes, highlights, sticky notes, bookmarks, and exams live in local SQLite (`node:sqlite` + FTS5). Original PDFs remain untouched on disk.
-- **🤖 Direct Google AI Studio Brain (`@google/genai` `v1beta`):** Contextual AI Tutor (`gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-3.8-flash`), voice input transcription, scanned PDF OCR, and structured OS tool execution.
-- **⏱️ Hardened RTU & GATE Exam Engine:** Full RTU End-Sem (`180 min / 100 Marks`), MT-1 (`60 min / 30 Marks`), MT-2 (`60 min / 30 Marks`), and GATE CBT (`65 Qs / 180 min`) modes with deterministic local PYQ fallback, `pdf-lib` exam PDF export, scanned answer evaluation, and Mistake Book sync.
-- **🔁 Spaced Repetition & Mistake Book:** Active recall flashcards, forgetting-curve revision scheduling, and categorized mistake tracking.
+- **🌓 High-Contrast Dark UI & Native Dropdowns:** Dark `color-scheme` and explicit `#0f172a`/`#f1f5f9` contrast (`>= 7:1`) on all native `<select>` / `<option>` menus across every page.
 
 ---
 
@@ -81,11 +81,11 @@ irm https://raw.githubusercontent.com/jangirbasant2/MECHSTUDY-OS/main/install.ps
 ### Option 2: Direct Windows Installer
 
 1. Go to the [**Latest GitHub Releases**](https://github.com/jangirbasant2/MECHSTUDY-OS/releases).
-2. Download **`MECHSTUDY-OS-Setup-2.0.0.exe`**.
+2. Download **`MECHSTUDY-OS-Setup-2.1.0.exe`**.
 3. Double-click the downloaded executable and follow the setup wizard.
 4. Launch **MECHSTUDY OS** from your Desktop or Start Menu.
 
-*(A standalone portable executable, `MECHSTUDY-OS-Portable-2.0.0.exe`, and Linux `.AppImage` / `.deb` packages are also attached to each GitHub Release.)*
+*(A standalone portable executable, `MECHSTUDY-OS-Portable-2.1.0.exe`, and Linux `.AppImage` / `.deb` packages are also attached to each GitHub Release.)*
 
 ---
 

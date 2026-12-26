@@ -2,8 +2,8 @@ import React from 'react';
 import {
   Search, StickyNote, Sun, Moon, Play, Pause, Square, Timer,
   PanelLeftClose, GraduationCap, Sparkles, Bot, Eye, EyeOff,
-  CheckCircle2, AlertCircle, Loader2, ChevronDown, Cpu,
-  LogIn, Lock, HelpCircle, ExternalLink, Settings, Shield, Award, LogOut, LayoutGrid,
+  Loader2, ChevronDown, Cpu,
+  LogIn, Lock, HelpCircle, Settings, Shield, Award, LogOut, LayoutGrid,
 } from 'lucide-react';
 import { useApp } from '../store';
 import { pageTitle } from './Sidebar';
@@ -31,9 +31,13 @@ export function Topbar() {
   const setSimpleSidebar = useApp(s => s.setSimpleSidebar);
   const setUpgradeModalOpen = useApp(s => s.setUpgradeModalOpen);
 
-  // Google AI Studio & Account Header Menu state
+  // Dual AI Engine Header Menu state (OpenRouter for Tutor/Whiteboard + Gemini for Spark Leda Voice/OCR)
   const [aiMenuOpen, setAiMenuOpen] = React.useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const [openrouterKey, setOpenrouterKey] = React.useState('');
+  const [openrouterModel, setOpenrouterModel] = React.useState('openrouter/free');
+  const [showOrKey, setShowOrKey] = React.useState(false);
+  const [orKeyStatus, setOrKeyStatus] = React.useState<'checking' | 'connected' | 'error' | 'none'>('none');
   const [apiKey, setApiKey] = React.useState('');
   const [showKey, setShowKey] = React.useState(false);
   const [selectedModel, setSelectedModel] = React.useState('gemini-2.5-flash');
@@ -41,6 +45,7 @@ export function Topbar() {
   const [keyStatus, setKeyStatus] = React.useState<'checking' | 'connected' | 'error' | 'none'>('none');
   const [statusMessage, setStatusMessage] = React.useState<string>('');
   const [isTesting, setIsTesting] = React.useState(false);
+  const [isTestingOr, setIsTestingOr] = React.useState(false);
 
   const menuRef = React.useRef<HTMLDivElement>(null);
   const accountMenuRef = React.useRef<HTMLDivElement>(null);
@@ -49,13 +54,20 @@ export function Topbar() {
   React.useEffect(() => {
     api.ai.settings()
       .then((cfg) => {
+        if (cfg.openrouterApiKey) {
+          setOpenrouterKey(cfg.openrouterApiKey);
+          setOrKeyStatus('connected');
+        } else {
+          setOrKeyStatus('none');
+        }
+        if (cfg.openrouterModel) setOpenrouterModel(cfg.openrouterModel);
         if (cfg.apiKey) {
           setApiKey(cfg.apiKey);
           setKeyStatus('connected');
-          setStatusMessage('API Key Configured');
+          setStatusMessage('Gemini Voice & OCR Ready');
         } else {
           setKeyStatus('none');
-          setStatusMessage('No API Key');
+          setStatusMessage('No Gemini Key');
         }
         if (cfg.selectedModel) setSelectedModel(cfg.selectedModel);
         if (cfg.autoOcr !== undefined) setAutoOcr(cfg.autoOcr);
@@ -99,6 +111,35 @@ export function Topbar() {
       }
     }
     resetTimer();
+  };
+
+  const handleTestAndSaveOpenRouter = async () => {
+    if (!openrouterKey.trim()) {
+      setOrKeyStatus('none');
+      toast('Please enter an OpenRouter API key.', 'error');
+      return;
+    }
+    setIsTestingOr(true);
+    setOrKeyStatus('checking');
+    try {
+      const res = await api.ai.testOpenRouterKey(openrouterKey.trim(), openrouterModel.trim());
+      if (res.ok) {
+        setOrKeyStatus('connected');
+        await api.ai.updateSettings({
+          openrouterApiKey: openrouterKey.trim(),
+          openrouterModel: openrouterModel.trim() || 'google/gemini-2.5-flash',
+        });
+        toast('OpenRouter connected & encrypted!', 'success');
+      } else {
+        setOrKeyStatus('error');
+        toast(`OpenRouter Test Failed: ${res.error || 'Invalid key'}`, 'error');
+      }
+    } catch (err: any) {
+      setOrKeyStatus('error');
+      toast(`OpenRouter error: ${err?.message || 'Connection failed'}`, 'error');
+    } finally {
+      setIsTestingOr(false);
+    }
   };
 
   const handleTestAndSaveKey = async () => {
@@ -261,77 +302,99 @@ export function Topbar() {
             title="Google AI Studio & Gemini Configuration"
             aria-expanded={aiMenuOpen}
           >
-            <Bot size={14} className={keyStatus === 'connected' ? 'text-emerald-400' : 'text-cyan-400'} />
-            <span className="hidden sm:inline">AI Studio</span>
+            <Bot size={14} className={orKeyStatus === 'connected' ? 'text-emerald-400' : 'text-cyan-400'} />
+            <span className="hidden sm:inline">AI Engines</span>
             <span
               className={`h-2 w-2 rounded-full ${
-                keyStatus === 'connected'
+                orKeyStatus === 'connected' && keyStatus === 'connected'
                   ? 'bg-emerald-500'
-                  : keyStatus === 'checking'
+                  : orKeyStatus === 'connected' || keyStatus === 'connected'
+                  ? 'bg-cyan-400'
+                  : orKeyStatus === 'checking' || keyStatus === 'checking'
                   ? 'bg-amber-400 animate-pulse'
-                  : keyStatus === 'error'
+                  : orKeyStatus === 'error' || keyStatus === 'error'
                   ? 'bg-rose-500'
                   : 'bg-neutral-500'
               }`}
-              title={statusMessage || 'API status'}
+              title={statusMessage || 'AI API status'}
             />
             <ChevronDown size={12} className="opacity-60" />
           </button>
 
           {aiMenuOpen && (
             <div
-              className="absolute right-0 top-full mt-2 z-50 w-[300px] min-w-[280px] rounded-xl border p-4 shadow-2xl transition-all"
+              className="absolute right-0 top-full mt-2 z-50 w-[330px] rounded-xl border p-4 shadow-2xl transition-all"
               style={{
                 background: 'var(--color-panel)',
                 borderColor: 'var(--color-border)',
               }}
               data-testid="ai-studio-dropdown"
             >
-              <div className="flex items-center justify-between pb-3 border-b" style={{ borderColor: 'var(--color-border)' }}>
+              <div className="flex items-center justify-between pb-2.5 border-b" style={{ borderColor: 'var(--color-border)' }}>
                 <div className="flex items-center gap-2">
-                  <Cpu size={16} className="text-cyan-400" />
-                  <span className="text-xs font-semibold text-[var(--color-text)]">Gemini AI Setup</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  {keyStatus === 'connected' ? (
-                    <span className="flex items-center gap-1 font-medium text-emerald-400">
-                      <CheckCircle2 size={12} /> Connected
-                    </span>
-                  ) : keyStatus === 'error' ? (
-                    <span className="flex items-center gap-1 font-medium text-rose-400">
-                      <AlertCircle size={12} /> Invalid Key
-                    </span>
-                  ) : keyStatus === 'checking' ? (
-                    <span className="flex items-center gap-1 font-medium text-amber-400">
-                      <Loader2 size={12} className="animate-spin" /> Testing...
-                    </span>
-                  ) : (
-                    <span className="text-[var(--color-muted)]">Not connected</span>
-                  )}
+                  <Cpu size={15} className="text-cyan-400" />
+                  <span className="text-xs font-semibold text-[var(--color-text)]">AI Engines (OpenRouter + Gemini Voice)</span>
                 </div>
               </div>
 
               <div className="mt-3 space-y-3">
-                {/* API Key Input */}
+                {/* OpenRouter Key + Model */}
+                <div className="rounded-lg border p-2.5 space-y-2" style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-cyan-300">OpenRouter (Tutor &amp; Whiteboard)</span>
+                    <span className={`text-[10px] font-medium ${orKeyStatus === 'connected' ? 'text-emerald-400' : orKeyStatus === 'error' ? 'text-rose-400' : 'text-[var(--color-muted)]'}`}>
+                      {orKeyStatus === 'connected' ? 'Connected' : orKeyStatus === 'error' ? 'Invalid' : 'Not set'}
+                    </span>
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showOrKey ? 'text' : 'password'}
+                      className="input w-full pr-8 text-[11px] font-mono"
+                      placeholder="sk-or-v1-..."
+                      value={openrouterKey}
+                      onChange={(e) => setOpenrouterKey(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="absolute right-2 text-[var(--color-muted)] hover:text-[var(--color-text)]"
+                      onClick={() => setShowOrKey(!showOrKey)}
+                    >
+                      {showOrKey ? <EyeOff size={13} /> : <Eye size={13} />}
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    className="input w-full text-[11px] font-mono"
+                    placeholder="openrouter/free"
+                    value={openrouterModel}
+                    onChange={(e) => setOpenrouterModel(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary w-full text-[11px] py-1 font-medium flex items-center justify-center gap-1"
+                    onClick={handleTestAndSaveOpenRouter}
+                    disabled={isTestingOr}
+                  >
+                    {isTestingOr ? <Loader2 size={12} className="animate-spin" /> : null}
+                    Verify &amp; Save OpenRouter
+                  </button>
+                </div>
+
+                {/* Gemini Key (Spark Live Voice 'Leda' + OCR) */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[11px] font-medium text-[var(--color-muted)]">
-                      Gemini API Key
+                      Google AI Studio (Spark Leda Voice &amp; OCR)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => void api.app.openExternal('https://aistudio.google.com/apikey')}
-                      className="inline-flex items-center gap-1 text-[10.5px] text-cyan-400 hover:underline"
-                    >
-                      <span>Get free key</span>
-                      <ExternalLink size={10} />
-                    </button>
+                    <span className={`text-[10px] ${keyStatus === 'connected' ? 'text-emerald-400' : keyStatus === 'error' ? 'text-rose-400' : 'text-[var(--color-faint)]'}`}>
+                      {keyStatus === 'connected' ? 'Connected' : keyStatus === 'error' ? 'Invalid' : 'Not set'}
+                    </span>
                   </div>
                   <div className="relative flex items-center">
                     <input
                       type={showKey ? 'text' : 'password'}
-                      className="input w-full pr-8 text-xs font-mono"
-                      placeholder="Paste your key here…"
+                      className="input w-full pr-8 text-[11px] font-mono"
+                      placeholder="Paste AIzaSy... key"
                       value={apiKey}
                       onChange={(e) => setApiKey(e.target.value)}
                     />
@@ -339,24 +402,10 @@ export function Topbar() {
                       type="button"
                       className="absolute right-2 text-[var(--color-muted)] hover:text-[var(--color-text)]"
                       onClick={() => setShowKey(!showKey)}
-                      title={showKey ? 'Hide API Key' : 'Show API Key'}
                     >
-                      {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
                     </button>
                   </div>
-                  {statusMessage && (
-                    <p
-                      className={`mt-1 truncate text-[10px] ${
-                        keyStatus === 'connected'
-                          ? 'text-emerald-400'
-                          : keyStatus === 'error'
-                          ? 'text-rose-400'
-                          : 'text-[var(--color-faint)]'
-                      }`}
-                    >
-                      {statusMessage}
-                    </p>
-                  )}
                 </div>
 
                 {/* Gemini Model Selector */}

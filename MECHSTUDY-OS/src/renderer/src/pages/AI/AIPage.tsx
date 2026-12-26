@@ -7,7 +7,7 @@ import {
   Bot, Send, Square, Sparkles, GraduationCap, CalendarDays, Brain,
   Plus, Trash2, Copy, Check,
   BookOpen, Search, ExternalLink,
-  Cpu, Wrench,
+  Cpu, Wrench, Calculator, RotateCcw,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useApp } from '../../store';
@@ -16,17 +16,24 @@ import { StudyMaterialsBar } from './StudyMaterialsBar';
 import { StudyMaterialPicker } from './StudyMaterialPicker';
 import { OcrProgressModal } from './OcrProgressModal';
 import { VoiceInputButton } from '../../components/VoiceInputButton';
-import type {
-  DocumentProcessingProgress,
-  AiEngineStatus,
-  AiConversationSummary,
-  AiConversationDetail,
-  AiCitation,
-  AiSettings,
-  AiMemory,
+import { WhiteboardTutorView } from '../../components/WhiteboardTutorView';
+import { VerifiedSolverCard } from '../../components/VerifiedSolverCard';
+import {
+  DEFAULT_BKP_GP_TEACHING_STYLE,
+  DEFAULT_WHITEBOARD_TEACHING_STYLE,
+  PURE_GATE_TEACHING_STYLE,
+  type DocumentProcessingProgress,
+  type AiEngineStatus,
+  type AiConversationSummary,
+  type AiConversationDetail,
+  type AiCitation,
+  type AiSettings,
+  type AiMemory,
+  type VerifiedSolverResult,
+  type WhiteboardTeachingPreset,
 } from '../../../../shared/types';
 
-type AITab = 'chat' | 'tutor' | 'planner' | 'memory' | 'settings';
+type AITab = 'chat' | 'tutor' | 'whiteboard' | 'planner' | 'memory' | 'settings';
 type TutorLevel = 'beginner' | 'university' | 'gate' | 'advanced';
 
 const SUGGESTED_PROMPTS = [
@@ -51,8 +58,11 @@ export function AIPage() {
   const setPage = useApp(s => s.setPage);
   const pendingAiPrompt = useApp(s => s.pendingAiPrompt);
   const clearPendingAiPrompt = useApp(s => s.clearPendingAiPrompt);
+  const pendingWhiteboardLaunch = useApp(s => s.pendingWhiteboardLaunch);
 
   const [tab, setTab] = React.useState<AITab>('chat');
+  const [verifiedSolverMode, setVerifiedSolverMode] = React.useState(false);
+  const [solverOutputs, setSolverOutputs] = React.useState<Array<{ id: number; prompt: string; result: VerifiedSolverResult }>>([]);
   const [engineStatus, setEngineStatus] = React.useState<AiEngineStatus | null>(null);
   const [settings, setSettings] = React.useState<AiSettings | null>(null);
 
@@ -294,6 +304,11 @@ export function AIPage() {
     clearPendingAiPrompt();
   }, [pendingAiPrompt, clearPendingAiPrompt]);
 
+  React.useEffect(() => {
+    if (!pendingWhiteboardLaunch) return;
+    setTab('whiteboard');
+  }, [pendingWhiteboardLaunch]);
+
   // Subscribe to document extraction / OCR progress
   React.useEffect(() => {
     const unsub = api.ai.onDocumentProgress((progress) => {
@@ -391,15 +406,35 @@ export function AIPage() {
     const content = (textToSend || inputMessage).trim();
     if (!content || !activeConvId || isGenerating) return;
 
+    if (verifiedSolverMode && !textToSend) {
+      setInputMessage('');
+      setIsGenerating(true);
+      try {
+        const res = await api.verifiedSolver.solve({
+          problemText: content,
+          contextDocumentId: activeConv?.attachedDocuments?.[0]?.documentId,
+          conversationId: activeConvId,
+        });
+        setSolverOutputs(prev => [...prev, { id: Date.now(), prompt: content, result: res }]);
+      } catch (e) {
+        toast((e as Error).message, 'error');
+      } finally {
+        setIsGenerating(false);
+        scrollToBottom();
+      }
+      return;
+    }
+
     setInputMessage('');
     setIsGenerating(true);
     setStreamingContent('');
     setStreamingCitations([]);
 
     try {
-      const currentModel = activeConv?.model && !activeConv.model.includes('1.5') && !activeConv.model.includes('2.0')
-        ? activeConv.model
-        : (settings?.selectedModel && !settings.selectedModel.includes('1.5') && !settings.selectedModel.includes('2.0') ? settings.selectedModel : 'gemini-2.5-flash');
+      const currentModel =
+        (activeConv?.model && activeConv.model.includes('/') ? activeConv.model : '') ||
+        settings?.openrouterModel ||
+        'openrouter/free';
 
       await api.ai.sendMessage({
         conversationId: activeConvId,
@@ -496,7 +531,7 @@ export function AIPage() {
                     color: engineStatus?.connected ? 'var(--color-accent2)' : 'var(--color-danger)',
                   }}
                 >
-                  {engineStatus?.connected ? `Google AI Connected (${engineStatus?.activeModel || 'gemini-2.5-flash'})` : 'API Key Required'}
+                  {engineStatus?.connected ? `OpenRouter (${engineStatus?.activeModel || 'openrouter/free'})` : 'OpenRouter Key Required'}
                 </span>
               </div>
               <p className="text-xs" style={{ color: 'var(--color-muted)' }}>
@@ -512,6 +547,7 @@ export function AIPage() {
               tabs={[
                 { id: 'chat', label: 'Academic Chat' },
                 { id: 'tutor', label: 'AI Tutor' },
+                { id: 'whiteboard', label: 'Whiteboard Tutor' },
                 { id: 'planner', label: 'Study Planner' },
                 { id: 'memory', label: 'Academic Memory', count: memories.length },
                 { id: 'settings', label: 'Settings' },
@@ -533,9 +569,9 @@ export function AIPage() {
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <Sparkles size={16} className="text-amber-400 shrink-0" />
               <div>
-                <div className="font-semibold text-xs">Connect Gemini AI to use the Tutor</div>
+                <div className="font-semibold text-xs">Connect OpenRouter API Key to use AI Tutor &amp; Pencil Whiteboard</div>
                 <div className="text-[11px] opacity-90">
-                  Paste your free Google Gemini API key once to ask questions and jump to exact PDF pages.
+                  Paste your openrouter.ai key below (Google AI Studio stays reserved cleanly for Spark Live Voice Leda &amp; OCR).
                 </div>
               </div>
             </div>
@@ -543,7 +579,7 @@ export function AIPage() {
             <div className="flex items-center gap-2 shrink-0">
               <input
                 type="password"
-                placeholder="Paste AIza... key"
+                placeholder="Paste sk-or-v1-... key"
                 className="input text-xs w-48 bg-[var(--color-bg)] py-1"
                 value={inlineKey}
                 onChange={e => setInlineKey(e.target.value)}
@@ -552,23 +588,28 @@ export function AIPage() {
                 className="btn btn-sm btn-primary"
                 onClick={async () => {
                   if (!inlineKey.trim()) {
-                    toast('Please enter a valid Google AI Studio API key', 'error');
+                    toast('Please enter a valid OpenRouter API key', 'error');
                     return;
                   }
-                  await api.ai.updateSettings({ apiKey: inlineKey.trim() });
-                  toast('API Key saved! Reconnecting AI Tutor...', 'success');
+                  const res = await api.ai.testOpenRouterKey(inlineKey.trim());
+                  if (!res.ok) {
+                    toast(res.error || 'Invalid OpenRouter key', 'error');
+                    return;
+                  }
+                  await api.ai.updateSettings({ openrouterApiKey: inlineKey.trim() });
+                  toast('OpenRouter API Key verified & encrypted!', 'success');
                   await refreshEngine();
                 }}
               >
-                Save & Connect
+                Verify &amp; Connect
               </button>
               <a
-                href="https://aistudio.google.com/apikey"
+                href="https://openrouter.ai/keys"
                 target="_blank"
                 rel="noreferrer"
                 className="btn btn-sm btn-secondary flex items-center gap-1"
               >
-                <span>Free Key</span>
+                <span>OpenRouter Keys</span>
                 <ExternalLink size={11} />
               </a>
             </div>
@@ -578,6 +619,8 @@ export function AIPage() {
 
       {/* Main Content Area */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
+        {tab === 'whiteboard' && <WhiteboardTutorView />}
+
         {/* ================= CHAT & TUTOR & PLANNER VIEW ================= */}
         {(tab === 'chat' || tab === 'tutor' || tab === 'planner') && (
           <>
@@ -650,12 +693,12 @@ export function AIPage() {
 
               {/* Sidebar Footer with Active Model */}
               <div className="border-t p-2.5 text-[11px]" style={{ borderColor: 'var(--color-border)', color: 'var(--color-muted)' }}>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5">
-                    <Cpu size={13} /> Model:
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <Cpu size={13} /> OpenRouter:
                   </span>
-                  <span className="font-semibold text-xs text-[var(--color-text)]">
-                    {settings?.selectedModel || 'gemini-2.5-flash'}
+                  <span className="truncate font-semibold text-xs text-[var(--color-text)]">
+                    {settings?.openrouterModel || 'openrouter/free'}
                   </span>
                 </div>
               </div>
@@ -888,12 +931,44 @@ export function AIPage() {
                     )}
 
                     <div ref={messagesEndRef} />
+                    {solverOutputs.map(item => (
+                      <div key={item.id} className="space-y-2 pt-2">
+                        <div className="flex justify-end">
+                          <div className="max-w-[85%] rounded-xl px-3.5 py-2 text-xs text-white" style={{ background: 'var(--color-accent)' }}>
+                            <span className="font-bold mr-1">[Verified Solver]</span>{item.prompt}
+                          </div>
+                        </div>
+                        <div className="max-w-[92%]">
+                          <VerifiedSolverCard result={item.result} />
+                        </div>
+                      </div>
+                    ))}
                   </>
                 )}
               </div>
 
               {/* Bottom Input Area */}
               <div className="border-t p-3" style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setVerifiedSolverMode(v => !v)}
+                    className={`btn btn-xs gap-1.5 ${
+                      verifiedSolverMode
+                        ? 'border border-cyan-500 bg-cyan-500/20 text-cyan-200 font-semibold'
+                        : 'btn-ghost text-[var(--color-muted)]'
+                    }`}
+                    data-testid="toggle-verified-solver"
+                  >
+                    <Calculator size={12} className="text-cyan-400" />
+                    <span>Verified Engineering Solver {verifiedSolverMode ? 'ON (5-Block SI + QA Check)' : 'OFF'}</span>
+                  </button>
+                  {verifiedSolverMode && (
+                    <span className="text-[10.5px] text-cyan-300">
+                      Paste any numerical problem — outputs Governing Laws, SI Conversions &amp; Independent Check
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-end gap-2">
                   <div className="flex-1 relative">
                     <textarea
@@ -1075,36 +1150,106 @@ export function AIPage() {
             />
 
             <div className="grid gap-6 md:grid-cols-2">
-              {/* Google AI Studio & Provider Config */}
+              {/* OpenRouter & Google AI Studio Providers */}
               <div className="card p-4 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--color-faint)]">
-                    AI Inference Provider
+                    OpenRouter Engine (Tutor &amp; Whiteboard)
                   </h3>
-                  <span className="badge badge-accent text-[10px]">Cloud-First</span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium mb-1">Provider Engine</label>
-                  <select
-                    className="input w-full text-xs"
-                    value="google-ai-studio"
-                    disabled
-                  >
-                    <option value="google-ai-studio">Google AI Studio API (Recommended - Zero GPU Required)</option>
-                  </select>
+                  <span className="badge badge-accent text-[10px]">openrouter.ai</span>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium">Google AI Studio API Key</label>
+                    <label className="block text-xs font-medium">OpenRouter API Key (safeStorage encrypted)</label>
                     <a
-                      href="https://aistudio.google.com/apikey"
+                      href="https://openrouter.ai/keys"
                       target="_blank"
                       rel="noreferrer"
                       className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1"
                     >
-                      <span>Get Free Key</span>
+                      <span>OpenRouter Keys</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      value={settings.openrouterApiKey || ''}
+                      onChange={e => setSettings({ ...settings, openrouterApiKey: e.target.value })}
+                      className="input flex-1 text-xs font-mono"
+                      placeholder="Paste sk-or-v1-... key"
+                    />
+                    <button
+                      className="btn btn-secondary text-xs"
+                      onClick={async () => {
+                        if (!settings.openrouterApiKey) {
+                          toast('Please enter an OpenRouter API key', 'error');
+                          return;
+                        }
+                        const res = await api.ai.testOpenRouterKey(settings.openrouterApiKey, settings.openrouterModel);
+                        if (res.ok) {
+                          await api.ai.updateSettings({
+                            openrouterApiKey: settings.openrouterApiKey,
+                            openrouterModel: settings.openrouterModel || 'google/gemini-2.5-flash',
+                          });
+                          toast('OpenRouter API Key verified & saved!', 'success');
+                          refreshEngine();
+                        } else {
+                          toast(`Verification failed: ${res.error}`, 'error');
+                        }
+                      }}
+                    >
+                      Verify OpenRouter
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">OpenRouter Model Slug (Presets or Custom)</label>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <select
+                      value={
+                        ['openrouter/free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-lightning:free', 'google/gemini-2.5-flash-lite', 'anthropic/claude-sonnet-4.6', 'openai/gpt-4o-mini', 'deepseek/deepseek-r1-0528'].includes(settings.openrouterModel || '')
+                          ? (settings.openrouterModel || 'openrouter/free')
+                          : '__custom__'
+                      }
+                      onChange={e => {
+                        if (e.target.value !== '__custom__') {
+                          setSettings({ ...settings, openrouterModel: e.target.value });
+                        }
+                      }}
+                      className="input w-full text-xs"
+                    >
+                      <option value="openrouter/free">openrouter/free (Free Auto-Router)</option>
+                      <option value="google/gemma-4-31b-it:free">google/gemma-4-31b-it:free</option>
+                      <option value="nvidia/nemotron-3.5-lightning:free">nvidia/nemotron-3.5-lightning:free</option>
+                      <option value="google/gemini-2.5-flash-lite">google/gemini-2.5-flash-lite</option>
+                      <option value="anthropic/claude-sonnet-4.6">anthropic/claude-sonnet-4.6</option>
+                      <option value="openai/gpt-4o-mini">openai/gpt-4o-mini</option>
+                      <option value="deepseek/deepseek-r1-0528">deepseek/deepseek-r1-0528</option>
+                      <option value="__custom__">Custom Slug…</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={settings.openrouterModel || 'openrouter/free'}
+                      onChange={e => setSettings({ ...settings, openrouterModel: e.target.value })}
+                      className="input w-full text-xs font-mono"
+                      placeholder="openrouter/free"
+                    />
+                  </div>
+                </div>
+
+                <div className="border-t pt-3 space-y-3" style={{ borderColor: 'var(--color-border)' }}>
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-medium">Google AI Studio Key (Spark Live Voice Leda &amp; OCR)</label>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-amber-400 hover:underline flex items-center gap-1"
+                    >
+                      <span>AI Studio</span>
                       <ExternalLink size={10} />
                     </a>
                   </div>
@@ -1113,47 +1258,32 @@ export function AIPage() {
                       type="password"
                       value={settings.apiKey || ''}
                       onChange={e => setSettings({ ...settings, apiKey: e.target.value })}
-                      className="input flex-1 text-xs"
+                      className="input flex-1 text-xs font-mono"
                       placeholder="Paste AIzaSy... key"
                     />
                     <button
                       className="btn btn-secondary text-xs"
                       onClick={async () => {
                         if (!settings.apiKey) {
-                          toast('Please enter an API key', 'error');
+                          toast('Please enter a Gemini API key', 'error');
                           return;
                         }
                         const res = await api.ai.testKey(settings.apiKey, settings.selectedModel);
                         if (res.ok) {
-                          toast('API Key verified successfully!', 'success');
+                          await api.ai.updateSettings({ apiKey: settings.apiKey, selectedModel: settings.selectedModel });
+                          toast('Google AI Studio Key verified for Spark Leda Voice & OCR!', 'success');
                           refreshEngine();
                         } else {
                           toast(`Verification failed: ${res.error}`, 'error');
                         }
                       }}
                     >
-                      Test Key
+                      Test Gemini Key
                     </button>
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium mb-1">Gemini Model Selector</label>
-                  <select
-                    value={settings.selectedModel}
-                    onChange={e => setSettings({ ...settings, selectedModel: e.target.value })}
-                    className="input w-full text-xs"
-                  >
-                    <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
-                    <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash Lite (Fastest)</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash (Preview)</option>
-                  </select>
-                  <p className="text-[11px] text-[var(--color-faint)] mt-1">
-                    Works instantly without any local setup.
-                  </p>
-                </div>
-
-                <div className="flex items-center space-x-2 pt-2">
+                <div className="flex items-center space-x-2 pt-1">
                   <input
                     type="checkbox"
                     id="autoOcrSetting"
@@ -1164,6 +1294,64 @@ export function AIPage() {
                   <label htmlFor="autoOcrSetting" className="text-xs text-[var(--color-muted)] cursor-pointer">
                     Auto-OCR scanned PDFs lacking text layer into SQLite FTS5 search
                   </label>
+                </div>
+
+                <div className="border-t pt-3 space-y-2" style={{ borderColor: 'var(--color-border)' }}>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="whiteboardStyleInput" className="block text-xs font-medium">
+                      Whiteboard Teaching Persona &amp; Style
+                    </label>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                      onClick={() =>
+                        setSettings({
+                          ...settings,
+                          whiteboardTeachingPreset: 'bkp_gp_hybrid',
+                          whiteboardTeachingStyle: DEFAULT_BKP_GP_TEACHING_STYLE,
+                        })
+                      }
+                    >
+                      <RotateCcw size={10} />
+                      Reset BKP+GP
+                    </button>
+                  </div>
+                  <select
+                    className="select w-full text-xs"
+                    value={settings.whiteboardTeachingPreset || 'bkp_gp_hybrid'}
+                    onChange={e => {
+                      const nextPreset = e.target.value as WhiteboardTeachingPreset;
+                      const nextStyle =
+                        nextPreset === 'pure_gate'
+                          ? PURE_GATE_TEACHING_STYLE
+                          : nextPreset === 'bkp_gp_hybrid'
+                            ? DEFAULT_BKP_GP_TEACHING_STYLE
+                            : settings.whiteboardTeachingStyle || DEFAULT_WHITEBOARD_TEACHING_STYLE;
+                      setSettings({
+                        ...settings,
+                        whiteboardTeachingPreset: nextPreset,
+                        whiteboardTeachingStyle: nextStyle,
+                      });
+                    }}
+                  >
+                    <option value="bkp_gp_hybrid">BKP + GP Sir Hybrid (Default)</option>
+                    <option value="pure_gate">Pure GATE Professor</option>
+                    <option value="custom">Custom Style Prompt</option>
+                  </select>
+                  <textarea
+                    id="whiteboardStyleInput"
+                    rows={4}
+                    value={settings.whiteboardTeachingStyle || DEFAULT_WHITEBOARD_TEACHING_STYLE}
+                    onChange={e =>
+                      setSettings({
+                        ...settings,
+                        whiteboardTeachingPreset: 'custom',
+                        whiteboardTeachingStyle: e.target.value,
+                      })
+                    }
+                    className="input w-full text-xs leading-relaxed"
+                    placeholder={DEFAULT_WHITEBOARD_TEACHING_STYLE}
+                  />
                 </div>
               </div>
 

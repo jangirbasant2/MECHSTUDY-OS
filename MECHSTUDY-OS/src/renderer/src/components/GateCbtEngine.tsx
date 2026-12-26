@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
+import { SimilarVariationModal } from './SimilarVariationModal';
+import type { SimilarVariationRequest } from '../../../shared/types';
 
 interface GateQuestion {
   id: number;
@@ -58,6 +60,7 @@ export function GateCbtEngine() {
   const [selectedCoachQuestion, setSelectedCoachQuestion] = React.useState<GateQuestion | null>(null);
   const [coachingData, setCoachingData] = React.useState<any | null>(null);
   const [coachingLoading, setCoachingLoading] = React.useState(false);
+  const [variationReq, setVariationReq] = React.useState<SimilarVariationRequest | null>(null);
 
   // Auto clean-up fullscreen & exam mode on unmount
   React.useEffect(() => {
@@ -1132,6 +1135,29 @@ export function GateCbtEngine() {
                         <span>{m.solution_text}</span>
                       </div>
                     )}
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVariationReq({
+                            examType: 'GATE',
+                            sourceKind: 'gate_mistake',
+                            sourceRefId: m.id,
+                            subjectName: m.subject_name || 'GATE Mechanical Engineering',
+                            questionText: m.question_text,
+                            optionsJson: m.options_json ?? null,
+                            answerKey: m.correct_answer ?? null,
+                            solutionText: m.solution_text ?? null,
+                          })
+                        }
+                        className="btn btn-xs btn-secondary gap-1"
+                        data-testid={`gate-mistake-similar-${m.id}`}
+                      >
+                        <RotateCcw size={11} />
+                        <span>Practice Similar Variation</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
             </div>
@@ -1389,6 +1415,13 @@ export function GateCbtEngine() {
             </div>
           </div>
         </div>
+      )}
+
+      {variationReq && (
+        <SimilarVariationModal
+          request={variationReq}
+          onClose={() => setVariationReq(null)}
+        />
       )}
     </div>
   );

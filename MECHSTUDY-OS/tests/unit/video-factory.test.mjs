@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '../../src/main/db/schema.ts';
 import {
+  buildAccountStagingDir,
   buildArtifactSignature,
   buildCustomVisualStylePrompt,
   buildGeneratedLectureFilename,
@@ -11,10 +12,10 @@ import {
   computeRetryAfterIso,
   detectNotebookLmQuotaError,
   findCoveredExistingLectureForItem,
-  isRetryDue,
   matchArtifactTitleToTarget,
   normalizeVideoFactorySettings,
   normalizeVideoPlanItems,
+  orderSubjectsForSem3Batch,
   parseNotebookLmResetTime,
   parseStudioArtifactLabel,
   resolveItemVisualPrompt,
@@ -23,6 +24,21 @@ import {
   selectCompletedJobsToPrune,
   splitVideoJobsActiveAndHistory,
 } from '../../src/main/services/videoFactoryHelpers.ts';
+import {
+  claimNextPendingItemInDb,
+  createAccountInDb,
+  ensurePrimaryAccountInDb,
+  isRetryDue,
+  listAccountsInDb,
+  markAccountRateLimitedAndReleaseItemInDb,
+  pickNextAccountCdpPort,
+} from '../../src/main/services/videoFactoryPool.ts';
+import {
+  backfillMissingLectureOrdersInDb,
+  rankUnitLecturesPedagogically,
+  reorderLectureInUnitInDb,
+} from '../../src/main/services/lecturesOrdering.ts';
+import { sortUnitLecturesByLearningOrder } from '../../src/renderer/src/lib/lecturesUiHelpers.ts';
 import { assertValidVideoPath } from '../../src/main/services/lecturesHelpers.ts';
 import { buildOfflineRtuPaperFallback } from '../../src/main/services/rtuPaperFallback.ts';
 import {
@@ -767,17 +783,20 @@ test('matchArtifactTitleToTarget & findCoveredExistingLectureForItem prevent dup
 test('Video Factory settings defaults, format guard variants (Explainer/Cinematic/Short), and last-5 auto-prune behave cleanly', () => {
   const defaults = normalizeVideoFactorySettings();
   assert.equal(defaults.format, 'explainer');
+  assert.equal(defaults.pacingMode, 'sprint');
   assert.equal(defaults.cooldownHours, 5);
   assert.equal(defaults.historyLimit, 5);
   assert.equal(defaults.autoSweep, true);
 
   const custom = normalizeVideoFactorySettings({
     format: 'short',
+    pacingMode: 'deep',
     cooldownHours: 0.1,
     historyLimit: 999,
     autoSweep: false,
   });
   assert.equal(custom.format, 'short');
+  assert.equal(custom.pacingMode, 'deep');
   assert.equal(custom.cooldownHours, 0.5);
   assert.equal(custom.historyLimit, 50);
   assert.equal(custom.autoSweep, false);
@@ -819,4 +838,185 @@ test('Video Factory settings defaults, format guard variants (Explainer/Cinemati
   const split = splitVideoJobsActiveAndHistory(jobs);
   assert.equal(split.activeJobs.length, 3);
   assert.equal(split.historyJobs.length, 7);
+});
+
+test('Migration 24 multi-account pool: atomic claiming, isolated staging dirs, and quota failover to Account 2', () => {
+  const db = createMigratedDb();
+
+  // Seed a pre-v24 job with a primary notebook URL so primary migration preserves it
+  db.prepare(`
+    INSERT INTO video_gen_jobs (mode, subject_name, notebook_name, notebook_url, status, total_items)
+    VALUES ('RTU', 'Material Science and Engineering', 'MECHSTUDY — Material Science and Engineering', 'https://notebooklm.google.com/notebook/abc', 'paused', 3)
+  `).run();
+  const jobId = 1;
+  db.prepare(`
+    INSERT INTO video_gen_items (job_id, sort_order, lesson_order, unit_number, unit_title, video_title, prompt_text)
+    VALUES
+      (1, 1, 1, 1, 'Crystal Structure', 'Lesson 1: BCC FCC HCP', 'prompt 1'),
+      (1, 2, 2, 1, 'Crystal Structure', 'Lesson 2: Miller Indices', 'prompt 2'),
+      (1, 3, 3, 1, 'Crystal Structure', 'Lesson 3: Crystal Defects', 'prompt 3')
+  `).run();
+
+  const primary = ensurePrimaryAccountInDb(db, 'C:/Users/test/AppData/Roaming/MECHSTUDY OS/nlm-chrome-profile', true);
+  assert.equal(primary.is_primary, true);
+  assert.equal(primary.cdp_port, 9222);
+  assert.equal(primary.status, 'ready');
+
+  const second = createAccountInDb(db, 'C:/Users/test/AppData/Roaming/MECHSTUDY OS', 'Account 2 (Backup)');
+  assert.equal(second.is_primary, false);
+  assert.equal(second.cdp_port, 9223);
+  assert.equal(second.status, 'signed_out');
+  db.prepare(`UPDATE nlm_accounts SET status = 'ready' WHERE id = ?`).run(second.id);
+
+  assert.equal(pickNextAccountCdpPort([9222, 9223]), 9224);
+  assert.ok(buildAccountStagingDir('C:/Downloads/video', 1).endsWith('acct_1'));
+  assert.ok(buildAccountStagingDir('C:/Downloads/video', 2).endsWith('acct_2'));
+
+  // Two competing workers atomically claim distinct items (zero duplicates!)
+  const claim1 = claimNextPendingItemInDb(db, jobId, primary.id);
+  const claim2 = claimNextPendingItemInDb(db, jobId, second.id);
+  assert.ok(claim1 && claim2);
+  assert.notEqual(claim1.id, claim2.id);
+  assert.equal(claim1.video_title, 'Lesson 1: BCC FCC HCP');
+  assert.equal(claim2.video_title, 'Lesson 2: Miller Indices');
+
+  // Account 1 hits quota -> ONLY Account 1 becomes rate_limited, and Lesson 1 returns to pending for Account 2!
+  const rel = markAccountRateLimitedAndReleaseItemInDb(db, {
+    accountId: primary.id,
+    retryAfterIso: '2099-01-01T10:00:00.000Z',
+    errorMessage: 'Limit resets at 10:00',
+    itemId: claim1.id,
+  });
+  assert.equal(rel.releasedToPending, true);
+
+  const accAfterFail = listAccountsInDb(db, new Date('2026-12-22T05:00:00Z'));
+  assert.equal(accAfterFail.find(a => a.id === primary.id)?.status, 'rate_limited');
+  assert.equal(accAfterFail.find(a => a.id === second.id)?.status, 'ready');
+
+  // Account 2 immediately picks up the released Lesson 1 (before Lesson 3 due to lesson_order ASC)
+  const failoverClaim = claimNextPendingItemInDb(db, jobId, second.id);
+  assert.equal(failoverClaim?.id, claim1.id);
+
+  // Cooldown expiry heals Account 1 cleanly back to ready
+  const healed = listAccountsInDb(db, new Date('2099-01-01T10:01:00Z'));
+  assert.equal(healed.find(a => a.id === primary.id)?.status, 'ready');
+});
+
+test('Exam-Sprint mode groups dense units to 2-3 Explainer videos/unit (~12-15/subject) with 100% syllabus coverage & lessonOrder', () => {
+  const units = [1, 2, 3, 4, 5].map(num => ({
+    unitId: num,
+    unitNumber: num,
+    unitTitle: `Unit ${num}`,
+    topics: [1, 2, 3, 4, 5, 6].map(ti => ({
+      id: num * 10 + ti,
+      title: `Unit ${num} Topic ${ti}`,
+    })),
+  }));
+
+  const sprintPlan = normalizeVideoPlanItems({
+    rawItems: [],
+    units,
+    pyqsByUnit: new Map(),
+    fallbackPyqs: ['RTU PYQ Sample'],
+    subjectName: 'Material Science and Engineering',
+    mode: 'RTU',
+    chunkCount: 2,
+    pacingMode: 'sprint',
+  });
+
+  // 5 units * 3 consolidated videos = 15 total (Exam Sprint bounds)
+  assert.ok(sprintPlan.length >= 10 && sprintPlan.length <= 15, `Expected 10..15 sprint videos, got ${sprintPlan.length}`);
+  const sprintTopicSet = new Set(sprintPlan.flatMap(p => p.topicIds));
+  assert.equal(sprintTopicSet.size, 30, 'All 30 syllabus topics must still be 100% covered in Sprint mode');
+  for (const unitNum of [1, 2, 3, 4, 5]) {
+    const unitItems = sprintPlan.filter(p => p.unitNumber === unitNum);
+    assert.ok(unitItems.length >= 2 && unitItems.length <= 3, `Unit ${unitNum} should have 2-3 sprint videos`);
+    assert.deepEqual(unitItems.map(u => u.lessonOrder), unitItems.map((_, idx) => idx + 1));
+  }
+
+  const deepPlan = normalizeVideoPlanItems({
+    rawItems: [],
+    units,
+    pyqsByUnit: new Map(),
+    fallbackPyqs: [],
+    subjectName: 'Material Science and Engineering',
+    mode: 'RTU',
+    chunkCount: 2,
+    pacingMode: 'deep',
+  });
+  assert.equal(deepPlan.length, 15 * 1 || 15); // 6 topics grouped by 2 -> 3/unit when 2 per video; test explicit 1-topic deep if needed
+});
+
+test('Learning-order backfill sorts unordered imported lectures to RTU syllabus order & supports manual up/down reorder', () => {
+  const db = createMigratedDb();
+
+  db.prepare(`INSERT INTO syllabus_versions (name, exam_type, university) VALUES ('RTU', 'RTU', 'RTU Kota')`).run();
+  db.prepare(`INSERT INTO subjects (version_id, code, name, semester, is_practical) VALUES (1, '3ME4-06', 'Material Science and Engineering', 3, 0)`).run();
+  db.prepare(`INSERT INTO units (subject_id, number, title, sort_order) VALUES (1, 1, 'Crystal Structure, Imperfections and Deformation', 1)`).run();
+  db.prepare(`
+    INSERT INTO topics (unit_id, number, title, sort_order) VALUES
+      (1, 1, 'Crystal structure: BCC, FCC and HCP, unit cell', 1),
+      (1, 2, 'Crystallographic planes and directions, Miller indices', 2),
+      (1, 3, 'Crystal imperfections: point, line, surface and volume defects', 3),
+      (1, 4, 'Cold/hot working, recovery, recrystallization and grain growth', 4)
+  `).run();
+
+  // Insert out-of-order downloaded videos with lesson_order = 0 (simulating parallel or late downloads)
+  db.prepare(`
+    INSERT INTO lectures (mode, semester, subject_id, unit_id, chapter_name, title, file_path, lesson_order) VALUES
+      ('RTU', 3, 1, 1, 'Unit 1', 'Recovery, Recrystallization and Grain Growth', 'C:/Videos/recryst.mp4', 0),
+      ('RTU', 3, 1, 1, 'Unit 1', 'Crystal Imperfections & Point Defects', 'C:/Videos/defects.mp4', 0),
+      ('RTU', 3, 1, 1, 'Unit 1', 'Crystal Structure: BCC, FCC & HCP Unit Cell', 'C:/Videos/crystal.mp4', 0)
+  `).run();
+
+  const updated = backfillMissingLectureOrdersInDb(db);
+  assert.equal(updated, 3);
+
+  const ordered = db
+    .prepare('SELECT id, title, lesson_order FROM lectures WHERE unit_id = 1 ORDER BY lesson_order ASC')
+    .all();
+
+  assert.equal(ordered[0].title, 'Crystal Structure: BCC, FCC & HCP Unit Cell');
+  assert.equal(ordered[0].lesson_order, 1);
+  assert.equal(ordered[1].title, 'Crystal Imperfections & Point Defects');
+  assert.equal(ordered[1].lesson_order, 2);
+  assert.equal(ordered[2].title, 'Recovery, Recrystallization and Grain Growth');
+  assert.equal(ordered[2].lesson_order, 3);
+
+  // Move final lecture up cleanly
+  assert.equal(reorderLectureInUnitInDb(db, Number(ordered[2].id), 'up'), true);
+  const afterSwap = sortUnitLecturesByLearningOrder(
+    db.prepare('SELECT id, title, lesson_order FROM lectures WHERE unit_id = 1').all(),
+  );
+  assert.equal(afterSwap[1].title, 'Recovery, Recrystallization and Grain Growth');
+  assert.equal(afterSwap[2].title, 'Crystal Imperfections & Point Defects');
+
+  // Direct pedagogical ranker handles unordered mock array cleanly
+  const ranked = rankUnitLecturesPedagogically(
+    [
+      { id: 10, title: 'Mohr Circle Numerical Examples', lesson_order: 0 },
+      { id: 11, title: 'Elementary Definition of Stress and Strain', lesson_order: 0 },
+    ],
+    ['Elementary definition of stress and strain', "Mohr's circle of stress and strain"],
+  );
+  assert.equal(ranked[0].id, 11);
+});
+
+test('Sem 3 batch planner orders 6 core theory subjects with Material Science first & excludes Tech Comm and Labs', () => {
+  const mixed = [
+    { id: 1, code: '3ME1-02', name: 'Technical Communication', semester: 3, is_practical: 0 },
+    { id: 2, code: '3ME4-21', name: 'Machine Drawing Practice', semester: 3, is_practical: 1 },
+    { id: 3, code: '3ME2-01', name: 'Advance Engineering Mathematics-I', semester: 3, is_practical: 0 },
+    { id: 4, code: '3ME4-05', name: 'Engineering Thermodynamics', semester: 3, is_practical: 0 },
+    { id: 5, code: '3ME4-06', name: 'Material Science and Engineering', semester: 3, is_practical: 0 },
+    { id: 6, code: '3ME4-07', name: 'Mechanics of Solids', semester: 3, is_practical: 0 },
+    { id: 7, code: '3ME1-03/4ME1-03', name: 'Managerial Economics and Financial Accounting', semester: 3, is_practical: 0 },
+    { id: 8, code: '3ME3-04', name: 'Engineering Mechanics', semester: 3, is_practical: 0 },
+    { id: 9, code: '4ME4-01', name: 'Fluid Mechanics', semester: 4, is_practical: 0 },
+  ];
+  const ordered = orderSubjectsForSem3Batch(mixed);
+  assert.deepEqual(
+    ordered.map(s => s.code),
+    ['3ME4-06', '3ME4-07', '3ME4-05', '3ME3-04', '3ME2-01', '3ME1-03/4ME1-03'],
+  );
 });

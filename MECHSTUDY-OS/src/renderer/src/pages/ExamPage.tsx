@@ -16,6 +16,7 @@ import type { ExamConfig, ExamQuestion, ExamResponse, ExamResult, ExamSessionSum
 import { evaluateToNumber } from '../../../shared/mathExpr';
 import { RtuExamEngine } from '../components/RtuExamEngine';
 import { GateCbtEngine } from '../components/GateCbtEngine';
+import { ExamPredictorPanel } from '../components/ExamPredictorPanel';
 
 function Card({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={`card p-4 ${className}`} {...props}>{children}</div>;
@@ -62,7 +63,7 @@ function Badge({ children, className = '', color }: { children: React.ReactNode;
   );
 }
 
-type ExamTab = 'configs' | 'running' | 'history';
+type ExamTab = 'configs' | 'predictor' | 'running' | 'history';
 
 const QUESTION_TYPES = [
   { value: '', label: 'All types (MCQ, MSQ, Numerical)' },
@@ -520,6 +521,7 @@ export function ExamPage() {
         onChange={setTab}
         tabs={[
           { id: 'configs', label: 'Configs', count: configs.length },
+          { id: 'predictor', label: 'AI Exam Predictor' },
           { id: 'running', label: 'Running' },
           { id: 'history', label: 'History', count: history.length },
         ]}
@@ -527,6 +529,11 @@ export function ExamPage() {
 
       <div className="mt-4">
         {error && <ErrorState message={error} onRetry={loadConfigs} />}
+
+        {/* AI Exam Predictor Tab */}
+        {tab === 'predictor' && (
+          <ExamPredictorPanel />
+        )}
 
         {/* Configs Tab */}
         {tab === 'configs' && (

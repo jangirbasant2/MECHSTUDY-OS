@@ -6,37 +6,43 @@ import 'katex/dist/katex.min.css';
 import {
   Sparkles, Send, Square, Trash2, Camera, X, Lightbulb,
   FileText, Brain, Scan,
-  BookOpen, ExternalLink,
+  BookOpen, ExternalLink, Presentation, Calculator, Layers,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useApp } from '../../store';
 import { Spinner } from '../../components/ui';
 import { VoiceInputButton } from '../../components/VoiceInputButton';
+import { VerifiedSolverCard } from '../../components/VerifiedSolverCard';
 import type {
   AiMessage,
   TemporaryScreenshotRecord,
+  VerifiedSolverResult,
 } from '../../../../shared/types';
 
 interface ReaderAiPanelProps {
   documentId: number;
   docFilename: string;
+  docSubjectName?: string | null;
   pageNum: number;
   selectedText: string | null;
   onClearSelection: () => void;
   onJumpPage: (page: number) => void;
   pendingScreenshot: string | null;
   onClearScreenshot: () => void;
+  onSaveScreenshotToFlashcard?: (dataUrl: string) => void;
 }
 
 export function ReaderAiPanel({
   documentId,
   docFilename,
+  docSubjectName,
   pageNum,
   selectedText,
   onClearSelection,
   onJumpPage,
   pendingScreenshot,
   onClearScreenshot,
+  onSaveScreenshotToFlashcard,
 }: ReaderAiPanelProps) {
   const [conversationId, setConversationId] = React.useState<number | null>(null);
   const [messages, setMessages] = React.useState<AiMessage[]>([]);
@@ -46,10 +52,14 @@ export function ReaderAiPanel({
   const [activeModel, setActiveModel] = React.useState('gemini-2.5-flash');
   const [ocrRunning, setOcrRunning] = React.useState(false);
   const [tempScreenshots, setTempScreenshots] = React.useState<TemporaryScreenshotRecord[]>([]);
+  const [verifiedSolverMode, setVerifiedSolverMode] = React.useState(false);
+  const [solverCards, setSolverCards] = React.useState<Array<{ id: number; prompt: string; result: VerifiedSolverResult }>>([]);
 
   const chatBottomRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   const openDocument = useApp(s => s.openDocument);
+  const openWhiteboardTutor = useApp(s => s.openWhiteboardTutor);
+  const activeExamMode = useApp(s => s.activeExamMode);
 
   const customUrlTransform = React.useCallback((url: string) => {
     if (
@@ -139,7 +149,8 @@ export function ReaderAiPanel({
           api.ai.conversations('chat'),
         ]);
         if (!alive) return;
-        setActiveModel(settings.selectedModel);
+        const orModel = settings.openrouterModel || 'openrouter/free';
+        setActiveModel(orModel);
 
         // Find existing reader conversation for this document, or create one
         const titleTarget = `Reader Tutor: ${docFilename}`;
@@ -148,7 +159,7 @@ export function ReaderAiPanel({
         if (existing) {
           cid = existing.id;
         } else {
-          const created = await api.ai.createConversation(titleTarget, settings.selectedModel, 'tutor');
+          const created = await api.ai.createConversation(titleTarget, orModel, 'tutor');
           cid = created.id;
           // Attach current document
           await api.ai.attachDocument(cid, documentId);
@@ -201,6 +212,10 @@ export function ReaderAiPanel({
   const isVisionModel = (modelName: string): boolean => {
     const m = modelName.toLowerCase();
     return (
+      m.includes('gemini') ||
+      m.includes('claude-3') ||
+      m.includes('claude-sonnet') ||
+      m.includes('gpt-4o') ||
       m.includes('vision') ||
       m.includes('llava') ||
       m.includes('minicpm') ||
@@ -214,6 +229,33 @@ export function ReaderAiPanel({
     const query = (textToSend || input).trim();
     if (!query && !pendingScreenshot) return;
     if (!conversationId || streaming) return;
+
+    if (verifiedSolverMode && !textToSend) {
+      const shot = pendingScreenshot;
+      setInput('');
+      setStreaming(true);
+      setStreamDelta('Running 2-pass Verified Engineering Solver (Laws, SI Conversions & Verification Check)…');
+      try {
+        if (shot) onClearScreenshot();
+        const res = await api.verifiedSolver.solve({
+          problemText: query || 'Solve the engineering numerical shown in this page crop.',
+          images: shot ? [shot] : undefined,
+          subjectName: docSubjectName || undefined,
+          contextDocumentId: documentId,
+          contextPage: pageNum,
+          selectedText: selectedText || undefined,
+          conversationId,
+        });
+        setSolverCards(prev => [...prev, { id: Date.now(), prompt: query || 'Screenshot Numerical', result: res }]);
+        if (selectedText) onClearSelection();
+      } catch (err: any) {
+        setStreamDelta(`\n\n⚠️ **Verified Solver Error:** ${err?.message || 'Failed to solve'}`);
+      } finally {
+        setStreaming(false);
+        setStreamDelta('');
+      }
+      return;
+    }
 
     setInput('');
     setStreaming(true);
@@ -370,6 +412,30 @@ export function ReaderAiPanel({
         >
           📝 Summarize Page
         </button>
+        <button
+          className={`btn btn-xs whitespace-nowrap gap-1 ${verifiedSolverMode ? 'btn-primary' : ''}`}
+          onClick={() => setVerifiedSolverMode(v => !v)}
+          title="Toggle 5-Block Verified Engineering Numerical Solver"
+          data-testid="reader-verified-solver-toggle"
+        >
+          <Calculator size={10} /> {verifiedSolverMode ? 'Solver ON' : 'Verified Solver'}
+        </button>
+        <button
+          className="btn btn-xs whitespace-nowrap gap-1 text-sky-300"
+          onClick={() =>
+            openWhiteboardTutor({
+              mode: activeExamMode === 'GATE' ? 'GATE' : 'RTU',
+              subjectName: docSubjectName || undefined,
+              topicTitle: selectedText?.slice(0, 80) || `${docFilename.replace(/\.pdf$/i, '')} (Page ${pageNum})`,
+              documentId,
+              autoStart: true,
+            })
+          }
+          title="Launch live AI Whiteboard Tutor grounded in this PDF"
+          data-testid="reader-teach-whiteboard-btn"
+        >
+          <Presentation size={10} /> Whiteboard
+        </button>
       </div>
 
       {/* Messages Stream */}
@@ -426,6 +492,12 @@ export function ReaderAiPanel({
         )}
 
         <div ref={chatBottomRef} />
+        {solverCards.map(sc => (
+          <div key={sc.id} className="space-y-1.5 pt-1">
+            <div className="text-[10px] font-semibold text-cyan-300">Solver Prompt: {sc.prompt}</div>
+            <VerifiedSolverCard result={sc.result} />
+          </div>
+        ))}
       </div>
 
       {/* Pending Screenshot Thumbnail Banner */}
@@ -447,6 +519,18 @@ export function ReaderAiPanel({
               <div className="mt-0.5 text-[10px] text-amber-500 font-medium">
                 ⏳ Temporary screenshot — expires after 5 messages
               </div>
+
+              {onSaveScreenshotToFlashcard && (
+                <button
+                  type="button"
+                  onClick={() => onSaveScreenshotToFlashcard(pendingScreenshot)}
+                  className="btn btn-xs btn-secondary gap-1 mt-1.5 text-[10px]"
+                  data-testid="save-diagram-flashcard-btn"
+                >
+                  <Layers size={10} className="text-sky-400" />
+                  <span>Crop Diagram → Flashcard</span>
+                </button>
+              )}
 
               {!hasVision && (
                 <div className="mt-1 flex items-center gap-1">

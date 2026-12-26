@@ -1,8 +1,8 @@
 import React from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Bell, BellOff, BookOpen, CheckCircle2,
+  AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bell, BellOff, BookOpen, CheckCircle2,
   ChevronRight, Circle, Clock, FolderOpen, FolderPlus, Layers, LayoutGrid, List,
-  Maximize2, MessageSquare, Minimize2, Pause, Play, PlayCircle, Plus, RefreshCw,
+  Maximize2, MessageSquare, Minimize2, Pause, Play, PlayCircle, Plus, Presentation, RefreshCw,
   RotateCcw, RotateCw, Search, Sparkles, Trash2, Volume2, VolumeX,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -14,6 +14,7 @@ import {
   pickBestDetailedNotesDoc,
   pickContinueWatchingLecture,
   pickUnassignedSubjectLectures,
+  sortUnitLecturesByLearningOrder,
   type UnitCardModel,
   type UnitCoverageVerdict,
 } from '../lib/lecturesUiHelpers';
@@ -37,6 +38,7 @@ export function LecturesPage() {
   const openDocument = useApp(s => s.openDocument);
   const openTopic = useApp(s => s.openTopic);
   const openAiWithPrompt = useApp(s => s.openAiWithPrompt);
+  const openWhiteboardTutor = useApp(s => s.openWhiteboardTutor);
 
   const trackMode: 'RTU' | 'GATE' = activeExamMode === 'GATE' ? 'GATE' : 'RTU';
 
@@ -197,8 +199,9 @@ export function LecturesPage() {
 
   const level3FilteredLectures = React.useMemo(() => {
     if (!selectedUnitCard) return [];
+    const ordered = sortUnitLecturesByLearningOrder(selectedUnitCard.lectures);
     const q = searchQuery.trim().toLowerCase();
-    return selectedUnitCard.lectures.filter(l => {
+    return ordered.filter(l => {
       if (statusFilter === 'watched' && !l.is_watched) return false;
       if (statusFilter === 'unwatched' && !!l.is_watched) return false;
       if (q) {
@@ -276,6 +279,20 @@ export function LecturesPage() {
     setLectures(prev => (prev ? prev.map(l => (l.id === updated.id ? updated : l)) : prev));
   }, []);
 
+  const handleReorderLecture = async (lectureId: number, direction: 'up' | 'down') => {
+    try {
+      const updatedUnitRows = await api.lectures.reorder(lectureId, direction);
+      if (updatedUnitRows && updatedUnitRows.length > 0) {
+        const byId = new Map(updatedUnitRows.map(r => [r.id, r]));
+        setLectures(prev => (prev ? prev.map(l => byId.get(l.id) ?? l) : prev));
+      } else {
+        await loadData();
+      }
+    } catch (err: any) {
+      toast(err?.message || 'Could not reorder lecture', 'error');
+    }
+  };
+
   const handleReadDetailedNotes = async (
     subject: TreeSubject,
     unitCard: UnitCardModel,
@@ -312,6 +329,22 @@ export function LecturesPage() {
     openAiWithPrompt(
       `Teach the missing syllabus topics for ${subject.name} (${unitLabel}): ${topicsText}. Give a clear first-principles explanation with KaTeX derivations, a step-by-step worked numerical example, and key points from my detailed notes.`,
     );
+  };
+
+  const handleTeachOnWhiteboard = (
+    subject: TreeSubject,
+    unitCard: UnitCardModel,
+    verdict: UnitCoverageVerdict,
+  ) => {
+    const missingTopic = verdict.missingTopics[0] || unitCard.title;
+    openWhiteboardTutor({
+      mode: trackMode,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      unitNumber: unitCard.unitNumber ?? null,
+      topicTitle: missingTopic,
+      autoStart: true,
+    });
   };
 
   if (lectures === null) {
@@ -1109,6 +1142,25 @@ export function LecturesPage() {
                     >
                       <MessageSquare size={13} /> Ask AI Tutor
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm gap-1.5"
+                      style={{
+                        borderColor: 'color-mix(in srgb, #38bdf8 45%, transparent)',
+                        background: 'color-mix(in srgb, #38bdf8 14%, var(--color-panel2))',
+                        color: 'var(--color-text)',
+                      }}
+                      onClick={() =>
+                        handleTeachOnWhiteboard(
+                          selectedSubjectCard.subject,
+                          selectedUnitCard,
+                          selectedUnitCard.coverageVerdict!,
+                        )
+                      }
+                      data-testid="teach-whiteboard-missing-btn"
+                    >
+                      <Presentation size={13} className="text-sky-400" /> Teach on Whiteboard
+                    </button>
                   </div>
                 </div>
               )}
@@ -1164,7 +1216,11 @@ export function LecturesPage() {
                 data-testid="topic-videos-list"
               >
                 {level3FilteredLectures.map((item, idx) => {
+                  const canReorder = statusFilter === 'all' && !searchQuery.trim() && level3FilteredLectures.length > 1;
+                  const stepOrd = item.lesson_order && item.lesson_order > 0 ? item.lesson_order : idx + 1;
                   const lessonNum = String(idx + 1).padStart(2, '0');
+                  const isStartHere = canReorder && idx === 0;
+                  const isFinalLesson = canReorder && idx === level3FilteredLectures.length - 1 && level3FilteredLectures.length > 1;
                   const pct =
                     item.duration_sec > 0
                       ? Math.min(100, Math.round((item.last_position_sec / item.duration_sec) * 100))
@@ -1192,7 +1248,7 @@ export function LecturesPage() {
                             : 'var(--color-panel2)',
                           color: isWatched ? '#34d399' : 'var(--color-muted)',
                         }}
-                        title={item.file_exists ? `Play topic ${lessonNum}` : 'Video file missing at original path'}
+                        title={item.file_exists ? `Play Step ${lessonNum} (order #${stepOrd})` : 'Video file missing at original path'}
                         aria-label={`Play ${item.title}`}
                       >
                         <span className="font-mono text-[11px] font-bold transition-opacity group-hover:opacity-0">
@@ -1211,10 +1267,31 @@ export function LecturesPage() {
                           if (item.file_exists) setActiveLectureId(item.id);
                         }}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-[13.5px] font-semibold text-[var(--color-text)]">
                             {item.title}
                           </span>
+                          {isStartHere && (
+                            <span
+                              className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                borderColor: 'color-mix(in srgb, var(--color-accent) 40%, transparent)',
+                                background: 'color-mix(in srgb, var(--color-accent) 12%, transparent)',
+                                color: 'var(--color-accent)',
+                              }}
+                              data-testid={`step-badge-start-${item.id}`}
+                            >
+                              Step 01 · Start Here
+                            </span>
+                          )}
+                          {isFinalLesson && (
+                            <span
+                              className="shrink-0 rounded-full border border-purple-500/35 bg-purple-500/12 px-2 py-0.5 text-[10px] font-semibold text-purple-300"
+                              data-testid={`step-badge-final-${item.id}`}
+                            >
+                              Step {lessonNum} · Final
+                            </span>
+                          )}
                           {!item.file_exists && (
                             <span className="shrink-0 rounded border border-red-500/30 bg-red-500/15 px-1.5 py-0.5 text-[10px] text-red-300">
                               Missing file
@@ -1240,7 +1317,34 @@ export function LecturesPage() {
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {canReorder && (
+                          <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void handleReorderLecture(item.id, 'up')}
+                              className="btn btn-ghost btn-icon h-6 w-6 disabled:opacity-30"
+                              title="Move earlier in study order"
+                              aria-label="Move lecture up"
+                              data-testid={`reorder-up-${item.id}`}
+                            >
+                              <ArrowUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === level3FilteredLectures.length - 1}
+                              onClick={() => void handleReorderLecture(item.id, 'down')}
+                              className="btn btn-ghost btn-icon h-6 w-6 disabled:opacity-30"
+                              title="Move later in study order"
+                              aria-label="Move lecture down"
+                              data-testid={`reorder-down-${item.id}`}
+                            >
+                              <ArrowDown size={12} />
+                            </button>
+                          </div>
+                        )}
+
                         <span className="w-12 text-right font-mono text-xs tabular-nums" style={{ color: 'var(--color-muted)' }}>
                           {item.duration_sec > 0 ? formatDuration(item.duration_sec) : '--:--'}
                         </span>
@@ -1276,7 +1380,10 @@ export function LecturesPage() {
             ) : (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="topic-videos-grid">
                 {level3FilteredLectures.map((item, idx) => {
+                  const canReorder = statusFilter === 'all' && !searchQuery.trim() && level3FilteredLectures.length > 1;
                   const lessonNum = String(idx + 1).padStart(2, '0');
+                  const isStartHere = canReorder && idx === 0;
+                  const isFinalLesson = canReorder && idx === level3FilteredLectures.length - 1 && level3FilteredLectures.length > 1;
                   const pct =
                     item.duration_sec > 0
                       ? Math.min(100, Math.round((item.last_position_sec / item.duration_sec) * 100))
@@ -1305,7 +1412,7 @@ export function LecturesPage() {
                           }}
                         />
                         <span className="absolute left-2.5 top-2.5 rounded-md border border-white/10 bg-black/60 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white/90">
-                          {lessonNum}
+                          {isStartHere ? `Step ${lessonNum} · Start Here` : isFinalLesson ? `Step ${lessonNum} · Final` : `Step ${lessonNum}`}
                         </span>
 
                         <div className="absolute inset-0 flex items-center justify-center">

@@ -27,6 +27,7 @@ import {
   startSession, endSession, tickSession, listSessions, deleteSession, updateSession, getSession,
   setTopicProgress, topicProgressMap, dueReviews, allReviews, gradeReview,
   analyticsSummary, practiceAccuracyByTopic, generateAdaptiveDailyPlan,
+  listSubjectExamDates, setSubjectExamDate, generateSemExamPlan, autoCompleteTasksForPracticeOrExam,
 } from './services/study';
 import { search } from './services/search';
 import { indexTextLayer, indexAllTextLayers, searchInDocument } from './services/indexer';
@@ -56,6 +57,20 @@ import {
   getExamTimeRemaining,
 } from './services/exam';
 import { testGeminiApiKey, getEffectiveApiKey } from './services/ai/gemini';
+import {
+  testOpenRouterApiKey,
+  getEffectiveOpenRouterKey,
+  getEffectiveOpenRouterModel,
+  listOpenRouterModels,
+} from './services/ai/openrouter';
+import {
+  connectSparkVoiceSession,
+  endSparkMicAudioTurn,
+  narrateWithSparkVoice,
+  pushSparkMicAudioChunk,
+  setSparkVoiceEmitter,
+  stopSparkVoiceSession,
+} from './services/ai/sparkVoice';
 import {
   registerUser, loginUser, getCurrentSession, logout, redeemLicenseKey,
   changePassword, isDefaultAdminPasswordActive,
@@ -96,7 +111,7 @@ import {
   getEmailSettings, updateEmailSettings, previewTodayPlanEmail, sendTodayPlanEmail, testSmtpConnection,
 } from './services/emailService';
 import {
-  listLectures, addLectures, updateLectureProgress, updateLectureMeta, deleteLecture,
+  listLectures, addLectures, updateLectureProgress, updateLectureMeta, deleteLecture, reorderLecture,
 } from './services/lectures';
 import { setLectureDndMode, isLectureDndActive } from './services/dnd';
 import {
@@ -111,10 +126,21 @@ import {
   scheduleCloudPush,
 } from './services/cloudEmailSync';
 import {
-  listFlashcards, createFlashcard, updateFlashcard, deleteFlashcard, reviewFlashcard,
+  listFlashcards, createFlashcard, createDiagramFlashcard, updateFlashcard, deleteFlashcard, reviewFlashcard,
   autoSyncMistakeFlashcards, autoSyncWeakTopicFlashcards, completeFlashcardSession,
   generateSyllabusDeck, generateSubjectFlashcardSheets, listSubjectFlashcardSheets, exportAnkiDeck
 } from './services/flashcards';
+import {
+  generateWhiteboardLesson, listWhiteboardLessons, getWhiteboardLesson,
+  deleteWhiteboardLesson, answerWhiteboardDoubt, exportWhiteboardLessonPdf,
+} from './services/ai/whiteboard';
+import { solveEngineeringNumericalVerified } from './services/ai/verifiedSolver';
+import {
+  previewExamPredictions, generatePredictedMockPaper, gradePredictedMockAttempt, exportPredictedMockPdf,
+} from './services/examPredictor';
+import {
+  generateSimilarVariation, verifySimilarVariationAnswer, listSimilarVariations,
+} from './services/variations';
 import { manualLinkDocument, autoMatchAllDocuments, getDocumentSyllabusLinks } from './services/syllabusMatcher';
 import {
   ingestPyqPdf, ingestPyqDirectory, getRtuPyqList, getGatePyqList, createRtuExamPaper, listRtuExamPapers, getGateCbtPaper,
@@ -128,6 +154,8 @@ import {
   listVideoGenJobs, getVideoGenJobDetail, getSubjectStudyRoadmap,
   manualAttachVideoToItem, openVideoChunksFolder, onVideoFactoryProgress,
   syncReadyNotebookVideos, getVideoFactorySettings, updateVideoFactorySettings,
+  listNlmAccounts, addNlmAccount, removeNlmAccount, checkNlmAccountAuth, openNlmAccountSignIn,
+  createSem3BatchVideoPlan,
 } from './services/videoFactory';
 import {
   ensureDownloadsVideoFolder,
@@ -467,6 +495,8 @@ export function registerIpc(): void {
       estMinutes: t.estMinutes ? Number(t.estMinutes) : undefined,
       notes: t.notes, documentId: t.documentId ? Number(t.documentId) : undefined,
       page: t.page ? Number(t.page) : undefined, recurrence: t.recurrence,
+      lectureId: t.lectureId ? Number(t.lectureId) : undefined,
+      taskKind: t.taskKind,
     });
     scheduleCloudPush();
     return id;
@@ -487,6 +517,18 @@ export function registerIpc(): void {
     return res;
   });
   handle('tasks:generateHalvingPlan', (opts) => generateExamHalvingPlanWithGemini(opts));
+  handle('tasks:listSubjectExamDates', (opts) => listSubjectExamDates(opts ?? undefined));
+  handle('tasks:setSubjectExamDate', ({ subjectId, examDate, examTime }) => {
+    const updated = setSubjectExamDate(Number(subjectId), examDate ?? null, examTime);
+    send('planner:refresh', {});
+    return updated;
+  });
+  handle('tasks:generateSemExamPlan', (opts) => {
+    const res = generateSemExamPlan(opts ?? undefined);
+    scheduleCloudPush();
+    send('planner:refresh', {});
+    return res;
+  });
 
   /* ---------------- sessions ---------------- */
   handle('sessions:start', (s) => startSession({
@@ -650,10 +692,17 @@ export function registerIpc(): void {
   handle('practice:create', (q) => createQuestion(q));
   handle('practice:update', ({ id, patch }) => updateQuestion(Number(id), patch ?? {}));
   handle('practice:delete', ({ id }) => { deleteQuestion(Number(id)); return true; });
-  handle('practice:attempt', (a) => recordAttempt({
-    questionId: Number(a.questionId), chosen: a.chosen, isCorrect: a.isCorrect,
-    seconds: a.seconds ? Number(a.seconds) : undefined, mode: a.mode,
-  }));
+  handle('practice:attempt', (a) => {
+    const res = recordAttempt({
+      questionId: Number(a.questionId), chosen: a.chosen, isCorrect: a.isCorrect,
+      seconds: a.seconds ? Number(a.seconds) : undefined, mode: a.mode,
+    });
+    const q = get<{ subject_id: number | null }>('SELECT subject_id FROM questions WHERE id = ?', Number(a.questionId));
+    if (autoCompleteTasksForPracticeOrExam({ subjectId: q?.subject_id ?? null }) > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
   handle('practice:stats', () => questionStats());
 
   handle('mistakes:list', (filter) => listMistakes(filter ?? undefined));
@@ -698,8 +747,13 @@ export function registerIpc(): void {
   handle('exam:createConfig', (cfg) => createExamConfig(cfg));
   handle('exam:deleteConfig', ({ id }) => deleteExamConfig(Number(id)));
   handle('exam:start', ({ configId }) => startExam(Number(configId)));
-  handle('exam:submit', ({ sessionId, responses, submittedBy }) =>
-    submitExam(Number(sessionId), responses ?? [], submittedBy));
+  handle('exam:submit', ({ sessionId, responses, submittedBy }) => {
+    const res = submitExam(Number(sessionId), responses ?? [], submittedBy);
+    if (autoCompleteTasksForPracticeOrExam({ examMode: 'GATE' }) > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
   handle('exam:session', ({ id }) => getExamSession(Number(id)));
   handle('exam:sessions', ({ limit }) => listExamSessions(limit ? Number(limit) : 50));
   handle('exam:deleteSession', ({ id }) => deleteExamSession(Number(id)));
@@ -712,22 +766,32 @@ export function registerIpc(): void {
 
   handle('ai:status', async () => {
     const settings = getAiSettings();
-    const apiKey = getEffectiveApiKey();
-    const hasKey = Boolean(apiKey);
+    const orKey = getEffectiveOpenRouterKey();
+    const gemKey = getEffectiveApiKey();
+    const orModel = getEffectiveOpenRouterModel(settings.openrouterModel);
     return {
-      connected: hasKey,
+      connected: Boolean(orKey),
       installed: true,
-      host: 'https://generativelanguage.googleapis.com',
-      version: 'v1.4-cloud',
-      activeModel: settings.selectedModel || 'gemini-2.5-flash',
-      availableModelsCount: 3,
-      model: settings.selectedModel || 'gemini-2.5-flash',
-      provider: 'google-ai-studio',
-      keyConfigured: hasKey,
+      host: 'https://openrouter.ai/api/v1',
+      version: 'v2.1-openrouter-spark',
+      activeModel: orModel,
+      availableModelsCount: 4,
+      model: orModel,
+      provider: 'openrouter',
+      openrouterConnected: Boolean(orKey),
+      openrouterModel: orModel,
+      geminiConnected: Boolean(gemKey),
+      keyConfigured: Boolean(orKey),
     };
   });
   handle('ai:testKey', async ({ apiKey, model }) => {
     return testGeminiApiKey(apiKey, model);
+  });
+  handle('ai:testOpenRouterKey', async ({ apiKey, model }) => {
+    return testOpenRouterApiKey(apiKey, model);
+  });
+  handle('ai:listOpenRouterModels', async ({ apiKey }) => {
+    return listOpenRouterModels(apiKey);
   });
   handle('ai:listModels', () => [
     { name: 'gemini-2.5-flash', model: 'gemini-2.5-flash', size: 0, parameterSize: 'Fast, Multimodal & Highly Reliable (Default)', family: 'Google AI Studio' },
@@ -865,8 +929,19 @@ export function registerIpc(): void {
     return res.canceled ? [] : res.filePaths;
   });
   handle('lectures:add', ({ items }) => addLectures(Array.isArray(items) ? items : []));
-  handle('lectures:updateProgress', ({ id, patch }) => updateLectureProgress(Number(id), patch ?? {}));
+  handle('lectures:updateProgress', ({ id, patch }) => {
+    const updated = updateLectureProgress(Number(id), patch ?? {});
+    if (patch?.isWatched !== undefined) {
+      send('planner:refresh', {});
+    }
+    return updated;
+  });
   handle('lectures:updateMeta', ({ id, patch }) => updateLectureMeta(Number(id), patch ?? {}));
+  handle('lectures:reorder', ({ lectureId, direction }) => {
+    const rows = reorderLecture(Number(lectureId), direction === 'down' ? 'down' : 'up');
+    send('lectures:updated', { at: new Date().toISOString() });
+    return rows;
+  });
   handle('lectures:delete', ({ id }) => deleteLecture(Number(id)));
   handle('lectures:analyzeVideo', ({ filePath }) =>
     analyzeLectureVideoWithGemini(String(filePath ?? ''), (progress) => {
@@ -910,7 +985,17 @@ export function registerIpc(): void {
     recordMasteryQuizResult(Number(topicId), examTrack, questionText, options, correctAnswer, userAnswer, explanation)
   );
   handle('gamification:getDueRevisions', () => getDueRevisions());
-  handle('gamification:completeRevisionDrill', ({ topicId, isCorrect }) => completeRevisionDrill(Number(topicId), Boolean(isCorrect)));
+  handle('gamification:completeRevisionDrill', ({ topicId, isCorrect }) => {
+    const res = completeRevisionDrill(Number(topicId), Boolean(isCorrect));
+    const subRow = get<{ subject_id: number; unit_id: number }>(
+      `SELECT u.subject_id, t.unit_id FROM topics t JOIN units u ON u.id = t.unit_id WHERE t.id = ?`,
+      Number(topicId),
+    );
+    if (subRow && autoCompleteTasksForPracticeOrExam({ subjectId: subRow.subject_id, unitId: subRow.unit_id }) > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
 
   /* ---------------- Topic Mastery Verification Quiz ---------------- */
   handle('quiz:generateMastery', ({ topicTitle, subjectName, examTrack }) =>
@@ -939,15 +1024,26 @@ export function registerIpc(): void {
   handle('pyq:updateGate', ({ id, patch }) => updateGatePyq(Number(id), patch));
   handle('pyq:deleteGate', ({ id }) => deleteGatePyq(Number(id)));
   handle('pyq:recordGateMistakes', ({ attemptId, mistakes }) => recordGateMistakes(attemptId ? Number(attemptId) : null, mistakes));
-  handle('pyq:submitGateAttempt', (payload) => submitGateAttempt(payload));
+  handle('pyq:submitGateAttempt', (payload) => {
+    const res = submitGateAttempt(payload);
+    if (autoCompleteTasksForPracticeOrExam({ examMode: 'GATE' }) > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
   handle('pyq:getGateMistakes', ({ subjectName, section, reviewed }) =>
     getGateMistakes(subjectName, section, reviewed !== undefined ? Number(reviewed) : undefined)
   );
   handle('pyq:updateGateMistake', ({ id, reviewed, notes }) => updateGateMistake(Number(id), Number(reviewed), notes));
   handle('pyq:deleteGateMistake', ({ id }) => deleteGateMistake(Number(id)));
-  handle('pyq:evaluateRtuAnswers', ({ paperId, studentAnswers, pdfPath }) =>
-    evaluateRtuAnswers(Number(paperId), studentAnswers, pdfPath)
-  );
+  handle('pyq:evaluateRtuAnswers', async ({ paperId, studentAnswers, pdfPath }) => {
+    const res = await evaluateRtuAnswers(Number(paperId), studentAnswers, pdfPath);
+    const paper = get<{ subject_id: number | null }>('SELECT subject_id FROM exam_papers WHERE id = ?', Number(paperId));
+    if (autoCompleteTasksForPracticeOrExam({ subjectId: paper?.subject_id ?? null, examMode: 'RTU' }) > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
   handle('pyq:exportRtuPaper', ({ paperId, savePath }) => exportRtuPaper(Number(paperId), savePath));
   handle('pyq:pickSavePath', async ({ defaultName }) => {
     const res = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
@@ -976,6 +1072,7 @@ export function registerIpc(): void {
   handle('flashcard:list', (filter) => listFlashcards(filter));
   handle('flashcard:subjectSheets', (filter) => listSubjectFlashcardSheets(filter ?? { examType: 'RTU' }));
   handle('flashcard:create', (card) => createFlashcard(card));
+  handle('flashcard:createDiagram', (req) => createDiagramFlashcard(req));
   handle('flashcard:update', ({ id, patch }) => updateFlashcard(Number(id), patch));
   handle('flashcard:delete', ({ id }) => deleteFlashcard(Number(id)));
   handle('flashcard:review', ({ id, rating }) => reviewFlashcard(Number(id), rating));
@@ -998,8 +1095,8 @@ export function registerIpc(): void {
   });
 
   /* ---------------- Cheat-Sheet & Pocket Booklet PDF Compiler ---------------- */
-  handle('export:compileCheatSheet', ({ title, examTrack, formulas, outPath }) =>
-    compileCheatSheetPdf({ title, examTrack, formulas, outPath })
+  handle('export:compileCheatSheet', ({ title, examTrack, subjectName, semester, includePredictedTopics, formulas, outPath }) =>
+    compileCheatSheetPdf({ title, examTrack, subjectName, semester, includePredictedTopics, formulas, outPath })
   );
   handle('export:pickCheatSheetPath', async ({ defaultName }) => {
     const res = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
@@ -1087,7 +1184,13 @@ export function registerIpc(): void {
   handle('videoFactory:getSettings', () => getVideoFactorySettings());
   handle('videoFactory:updateSettings', ({ patch }) => updateVideoFactorySettings(patch ?? {}));
   handle('videoFactory:openLoginWindow', () => openNotebookLmSignIn());
+  handle('videoFactory:listAccounts', () => listNlmAccounts());
+  handle('videoFactory:addAccount', ({ label }) => addNlmAccount(label));
+  handle('videoFactory:removeAccount', ({ accountId }) => removeNlmAccount(Number(accountId)));
+  handle('videoFactory:checkAccountAuth', ({ accountId }) => checkNlmAccountAuth(Number(accountId)));
+  handle('videoFactory:openAccountLogin', ({ accountId }) => openNlmAccountSignIn(accountId ? Number(accountId) : undefined));
   handle('videoFactory:createPlan', (input) => createVideoGenPlan(input));
+  handle('videoFactory:createSem3BatchPlan', (input) => createSem3BatchVideoPlan(input ?? {}));
   handle('videoFactory:startOrResume', ({ jobId, forceResumeNow, headless }) =>
     startOrResumeVideoGenJob(Number(jobId), { forceResumeNow, headless }),
   );
@@ -1133,4 +1236,70 @@ export function registerIpc(): void {
     }
     return res;
   });
+
+  /* ---------------- Interactive AI Whiteboard Tutor ---------------- */
+  handle('whiteboard:generate', (req) => generateWhiteboardLesson(req));
+  handle('whiteboard:list', (filter) => listWhiteboardLessons(filter));
+  handle('whiteboard:get', ({ id }) => getWhiteboardLesson(Number(id)));
+  handle('whiteboard:delete', ({ id }) => deleteWhiteboardLesson(Number(id)));
+  handle('whiteboard:answerDoubt', (req) => answerWhiteboardDoubt(req));
+  handle('whiteboard:exportPdf', ({ lessonId, outPath }) => {
+    const safe = assertSafePath(outPath, 'outPath');
+    return exportWhiteboardLessonPdf(Number(lessonId), safe);
+  });
+  handle('whiteboard:pickSavePath', async ({ defaultName }) => {
+    const res = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
+      title: 'Export AI Whiteboard Lesson to PDF',
+      defaultPath: defaultName || 'MECHSTUDY_Whiteboard_Notes.pdf',
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    return res.canceled || !res.filePath ? null : res.filePath;
+  });
+
+  /* ---------------- PYQ-Powered Exam Predictor ---------------- */
+  handle('examPredictor:preview', (opts) => previewExamPredictions(opts));
+  handle('examPredictor:generate', (req) => generatePredictedMockPaper(req));
+  handle('examPredictor:grade', (req) => {
+    const res = gradePredictedMockAttempt(req);
+    if (res.tasksCompleted > 0) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
+  handle('examPredictor:exportPdf', ({ paperId, savePath }) => {
+    const safe = assertSafePath(savePath, 'savePath');
+    return exportPredictedMockPdf(Number(paperId), safe);
+  });
+  handle('examPredictor:pickSavePath', async ({ defaultName }) => {
+    const res = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
+      title: 'Export Predicted Exam Paper PDF',
+      defaultPath: defaultName || 'MECHSTUDY_Predicted_Mock.pdf',
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    return res.canceled || !res.filePath ? null : res.filePath;
+  });
+
+  /* ---------------- Verified Engineering Numerical Solver ---------------- */
+  handle('verifiedSolver:solve', (req) => solveEngineeringNumericalVerified(req));
+
+  /* ---------------- Spark Live Voice (Gemini Leda Full-Duplex) ---------------- */
+  setSparkVoiceEmitter((ev) => {
+    send('sparkVoice:event', ev);
+  });
+  handle('sparkVoice:connect', (opts) => connectSparkVoiceSession(opts));
+  handle('sparkVoice:narrate', (opts) => narrateWithSparkVoice(opts));
+  handle('sparkVoice:pushAudio', ({ pcm16Base64 }) => pushSparkMicAudioChunk(String(pcm16Base64 || '')));
+  handle('sparkVoice:endAudio', () => endSparkMicAudioTurn());
+  handle('sparkVoice:stop', () => stopSparkVoiceSession());
+
+  /* ---------------- Similar Numerical Variations ---------------- */
+  handle('variation:generate', (req) => generateSimilarVariation(req));
+  handle('variation:verify', ({ variationId, studentAnswer }) => {
+    const res = verifySimilarVariationAnswer(Number(variationId), String(studentAnswer ?? ''));
+    if (res.isCorrect) {
+      send('planner:refresh', {});
+    }
+    return res;
+  });
+  handle('variation:list', ({ examType, limit }) => listSimilarVariations(examType, limit));
 }

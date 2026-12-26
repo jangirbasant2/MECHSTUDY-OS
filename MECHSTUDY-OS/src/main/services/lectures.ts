@@ -1,7 +1,9 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { all, get, run, tx } from '../db';
+import { all, get, getDb, run, tx } from '../db';
 import { assertValidVideoPath } from './lecturesHelpers';
+import { backfillMissingLectureOrdersInDb, reorderLectureInUnitInDb } from './lecturesOrdering';
+import { autoCompleteTasksForWatchedLecture } from './study';
 import type { CreateLectureInput, LectureRow } from '../../shared/types';
 
 export function listLectures(filter?: {
@@ -10,6 +12,12 @@ export function listLectures(filter?: {
   subjectId?: number | null;
   unitId?: number | null;
 }): LectureRow[] {
+  try {
+    backfillMissingLectureOrdersInDb(getDb());
+  } catch {
+    // non-fatal if partial test DB lacks full topics tables
+  }
+
   const where: string[] = [
     "(s.code IS NULL OR s.code NOT IN ('3ME1-02', '4ME1-02'))",
     "(s.name IS NULL OR s.name NOT LIKE '%Technical Communication%')",
@@ -46,13 +54,14 @@ export function listLectures(filter?: {
      ORDER BY COALESCE(l.semester, 0) ASC,
               COALESCE(s.sort_order, 999) ASC,
               COALESCE(u.number, 999) ASC,
-              LOWER(l.chapter_name) ASC,
+              CASE WHEN COALESCE(l.lesson_order, 0) > 0 THEN l.lesson_order ELSE 999999 END ASC,
               l.id ASC`,
     ...params,
   );
 
   return rows.map(r => ({
     ...r,
+    lesson_order: Number(r.lesson_order || 0),
     file_exists: existsSync(r.file_path),
   }));
 }
@@ -127,6 +136,10 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
       const topicSummary = item.topicSummary?.trim()
         ? item.topicSummary.trim().slice(0, 1500)
         : null;
+      const explicitOrder =
+        item.lessonOrder != null && Number.isFinite(Number(item.lessonOrder)) && Number(item.lessonOrder) > 0
+          ? Math.round(Number(item.lessonOrder))
+          : 0;
 
       const existing = get<{ id: number }>(
         'SELECT id FROM lectures WHERE LOWER(file_path) = LOWER(?)',
@@ -136,7 +149,8 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
         run(
           `UPDATE lectures
            SET mode = ?, semester = ?, subject_id = ?, unit_id = ?, chapter_name = ?, title = ?,
-               topic_summary = COALESCE(?, topic_summary)
+               topic_summary = COALESCE(?, topic_summary),
+               lesson_order = CASE WHEN ? > 0 THEN ? ELSE lesson_order END
            WHERE id = ?`,
           mode,
           semester,
@@ -145,13 +159,15 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
           chapterName,
           title,
           topicSummary,
+          explicitOrder,
+          explicitOrder,
           existing.id,
         );
         insertedIds.push(existing.id);
       } else {
         const res = run(
-          `INSERT INTO lectures (mode, semester, subject_id, unit_id, chapter_name, title, topic_summary, file_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO lectures (mode, semester, subject_id, unit_id, chapter_name, title, topic_summary, lesson_order, file_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           mode,
           semester,
           subjectId,
@@ -159,12 +175,19 @@ export function addLectures(items: CreateLectureInput[]): LectureRow[] {
           chapterName,
           title,
           topicSummary,
+          explicitOrder,
           safePath,
         );
         insertedIds.push(Number(res.lastInsertRowid));
       }
     }
   });
+
+  try {
+    backfillMissingLectureOrdersInDb(getDb());
+  } catch {
+    // non-fatal
+  }
 
   return insertedIds
     .map(id => getLectureById(id))
@@ -201,7 +224,15 @@ export function updateLectureProgress(
     run(`UPDATE lectures SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
   }
 
-  return getLectureById(id);
+  const updated = getLectureById(id);
+  if (patch.isWatched === true && updated) {
+    try {
+      autoCompleteTasksForWatchedLecture(updated);
+    } catch {
+      // ignore closed-loop update errors in isolated DB unit tests
+    }
+  }
+  return updated;
 }
 
 export function updateLectureMeta(
@@ -212,6 +243,7 @@ export function updateLectureMeta(
     subjectId?: number | null;
     unitId?: number | null;
     semester?: number | null;
+    lessonOrder?: number;
   },
 ): LectureRow | undefined {
   if (!Number.isSafeInteger(id) || id <= 0) {
@@ -241,12 +273,31 @@ export function updateLectureMeta(
     sets.push('semester = ?');
     params.push(patch.semester ? Number(patch.semester) : null);
   }
+  if (patch.lessonOrder !== undefined && Number.isFinite(Number(patch.lessonOrder))) {
+    sets.push('lesson_order = ?');
+    params.push(Math.max(0, Math.round(Number(patch.lessonOrder))));
+  }
 
   if (sets.length > 0) {
     run(`UPDATE lectures SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
   }
 
   return getLectureById(id);
+}
+
+/** Swap a lecture cleanly one position up/down within its unit and return updated sorted unit lectures. */
+export function reorderLecture(lectureId: number, direction: 'up' | 'down'): LectureRow[] {
+  if (!Number.isSafeInteger(lectureId) || lectureId <= 0) {
+    throw new Error('Invalid lecture id.');
+  }
+  const cur = getLectureById(lectureId);
+  if (!cur) return [];
+  reorderLectureInUnitInDb(getDb(), lectureId, direction === 'down' ? 'down' : 'up');
+  return listLectures({
+    mode: cur.mode,
+    subjectId: cur.subject_id,
+    unitId: cur.unit_id,
+  });
 }
 
 /** Removes lecture metadata from SQLite only. Original video file on disk is NEVER touched. */

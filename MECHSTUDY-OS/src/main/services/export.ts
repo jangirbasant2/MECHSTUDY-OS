@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { dirname, basename, join, extname } from 'node:path';
 import { all, get } from '../db';
 import { checkDocumentLock } from './library';
+import { previewExamPredictions } from './examPredictor';
 
 /**
  * Annotated PDF export.
@@ -567,15 +568,19 @@ export async function exportRtuPaperToPdf(paperData: any, savePath: string): Pro
 }
 
 /**
- * 1-Click "Exam-Eve Formula & Mistake Cheat-Sheet" PDF Generator.
- * Combines high-yield formulas, recent mistake pitfalls, and high-weightage topics.
+ * 1-Click "Last-Night PYQ-Weighted Cheat Sheet" PDF Generator.
+ * Merges Formula Vault equations, Tier-1 (>=90%) predicted PYQ topics, and
+ * strictly track-isolated Mistake Book pitfalls into a print-ready 2-4 page PDF.
  */
 export async function compileCheatSheetPdf(opts: {
   title?: string;
   examTrack: 'RTU' | 'GATE';
+  subjectName?: string;
+  semester?: number;
+  includePredictedTopics?: boolean;
   formulas?: Array<{ title: string; topic: string; latex: string; conditions?: string }>;
   outPath: string;
-}): Promise<{ outPath: string; pages: number; formulaCount: number; mistakeCount: number }> {
+}): Promise<{ outPath: string; pages: number; formulaCount: number; mistakeCount: number; topicCount: number }> {
   const doc = await PDFDocument.create();
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -603,8 +608,13 @@ export async function compileCheatSheetPdf(opts: {
     color: rgb(0.08, 0.12, 0.22),
   });
 
-  const headerTitle = opts.title || (opts.examTrack === 'GATE' ? 'GATE Mechanical Exam-Eve Rapid Revision' : 'RTU Kota B.Tech Exam-Eve Rapid Revision');
-  page.drawText(sanitize(headerTitle), {
+  const subjectSuffix = opts.subjectName && opts.subjectName !== 'All Subjects' ? ` — ${opts.subjectName}` : '';
+  const headerTitle =
+    opts.title ||
+    (opts.examTrack === 'GATE'
+      ? `GATE Mechanical Last-Night Cheat Sheet${subjectSuffix}`
+      : `RTU Kota B.Tech Last-Night Cheat Sheet${subjectSuffix}`);
+  page.drawText(sanitize(headerTitle).slice(0, 76), {
     x: margin + 14,
     y: y - 22,
     size: 13,
@@ -612,8 +622,8 @@ export async function compileCheatSheetPdf(opts: {
     color: rgb(1, 1, 1),
   });
 
-  const subtitle = `Generated on ${new Date().toLocaleDateString()} · Formula Vault + Mistake Traps + High-Yield Concepts · MECHSTUDY OS`;
-  page.drawText(sanitize(subtitle), {
+  const subtitle = `Generated on ${new Date().toLocaleDateString()} · Formulas + Tier-1 (>=90%) Predicted Topics + Mistake Traps · MECHSTUDY OS`;
+  page.drawText(sanitize(subtitle).slice(0, 105), {
     x: margin + 14,
     y: y - 38,
     size: 7.5,
@@ -623,8 +633,8 @@ export async function compileCheatSheetPdf(opts: {
 
   y -= 62;
 
-  // 1. High-Yield Formulas Section
-  const formulas = opts.formulas || [];
+  // 1. High-Yield Formulas Section (compact for 2-4 page printability)
+  const formulas = (opts.formulas || []).slice(0, 24);
   let formulaCount = 0;
   if (formulas.length > 0) {
     page.drawText('PART I: HIGH-YIELD FORMULAS & GOVERNING EQUATIONS', {
@@ -637,20 +647,20 @@ export async function compileCheatSheetPdf(opts: {
     y -= 14;
 
     for (const f of formulas) {
-      ensureSpace(42);
+      ensureSpace(40);
       formulaCount++;
 
       page.drawRectangle({
         x: margin,
-        y: y - 32,
+        y: y - 30,
         width: contentWidth,
-        height: 32,
+        height: 30,
         color: rgb(0.96, 0.97, 0.99),
         borderColor: rgb(0.85, 0.88, 0.94),
         borderWidth: 0.5,
       });
 
-      page.drawText(sanitize(`${f.title} (${f.topic})`), {
+      page.drawText(sanitize(`${f.title} (${f.topic})`).slice(0, 88), {
         x: margin + 8,
         y: y - 11,
         size: 8.5,
@@ -658,21 +668,21 @@ export async function compileCheatSheetPdf(opts: {
         color: rgb(0.1, 0.1, 0.1),
       });
 
-      page.drawText(sanitize(`Equation: ${f.latex}`), {
+      page.drawText(sanitize(`Eq: ${f.latex}`).slice(0, 62), {
         x: margin + 8,
-        y: y - 24,
+        y: y - 23,
         size: 8,
         font: fontOblique,
         color: rgb(0.15, 0.45, 0.2),
       });
 
       if (f.conditions) {
-        const condText = sanitize(`Notes: ${f.conditions}`);
+        const condText = sanitize(`Notes: ${f.conditions}`).slice(0, 44);
         const cWidth = fontRegular.widthOfTextAtSize(condText, 7);
-        if (cWidth < contentWidth - 16) {
+        if (cWidth < contentWidth * 0.45) {
           page.drawText(condText, {
             x: width - margin - cWidth - 8,
-            y: y - 24,
+            y: y - 23,
             size: 7,
             font: fontRegular,
             color: rgb(0.45, 0.45, 0.45),
@@ -680,20 +690,98 @@ export async function compileCheatSheetPdf(opts: {
         }
       }
 
-      y -= 38;
+      y -= 35;
     }
-    y -= 10;
+    y -= 8;
   }
 
-  // 2. Mistake Notebook Section
+  // 2. Top Tier 1 (>=90%) Predicted PYQ Topics & Derivations
+  let topicCount = 0;
+  if (opts.includePredictedTopics !== false) {
+    try {
+      let subjectId: number | null = null;
+      if (opts.subjectName && opts.subjectName !== 'All Subjects') {
+        const sub = get<{ id: number }>(
+          `SELECT s.id FROM subjects s
+           JOIN syllabus_versions v ON v.id = s.version_id
+           WHERE v.exam_type = ? AND LOWER(s.name) = LOWER(?)
+             AND s.name NOT LIKE '%Technical Communication%'
+           LIMIT 1`,
+          opts.examTrack,
+          opts.subjectName,
+        );
+        if (sub) subjectId = Number(sub.id);
+      }
+
+      const allPreds = previewExamPredictions({ examMode: opts.examTrack, subjectId });
+      const tier1 = allPreds.filter(p => p.probabilityScore >= 90);
+      const topTopics = (tier1.length >= 4 ? tier1 : allPreds).slice(0, 10);
+
+      if (topTopics.length > 0) {
+        ensureSpace(40);
+        page.drawText('PART II: TIER 1 (>=90%) PREDICTED PYQ TOPICS & MUST-KNOW DERIVATIONS', {
+          x: margin,
+          y,
+          size: 10,
+          font: fontBold,
+          color: rgb(0.08, 0.48, 0.25),
+        });
+        y -= 14;
+
+        for (const tp of topTopics) {
+          ensureSpace(24);
+          topicCount++;
+          const lineText = `${tp.probabilityScore}% Likely · ${tp.unitNumber ? `Unit ${tp.unitNumber} · ` : ''}${tp.topicTitle}`;
+          const wrapped = wrapLines(lineText, fontBold, 8, contentWidth - 16);
+          for (const l of wrapped.slice(0, 2)) {
+            page.drawText(l, { x: margin + 8, y, size: 8, font: fontBold, color: rgb(0.12, 0.16, 0.22) });
+            y -= 10;
+          }
+          if (tp.reasons.length > 0) {
+            page.drawText(sanitize(`Basis: ${tp.reasons.slice(0, 2).join(' | ')}`).slice(0, 95), {
+              x: margin + 14,
+              y,
+              size: 7,
+              font: fontRegular,
+              color: rgb(0.35, 0.4, 0.48),
+            });
+            y -= 10;
+          }
+          y -= 3;
+        }
+        y -= 6;
+      }
+    } catch {
+      // Non-fatal if DB predictions cannot be loaded
+    }
+  }
+
+  // 3. Track-Isolated Mistake Notebook Section
   let mistakeCount = 0;
-  const mistakes = all<any>(
-    `SELECT * FROM gate_mistakes ORDER BY id DESC LIMIT 12`
-  );
+  const filterSubj = opts.subjectName && opts.subjectName !== 'All Subjects' ? opts.subjectName : '';
+  const mistakes = opts.examTrack === 'RTU'
+    ? all<any>(
+        `SELECT id, subject_name, question_text, correct_concept AS solution_text, wrong_approach
+         FROM mistakes
+         WHERE (exam_type = 'RTU' OR exam_type IS NULL)
+           AND (? = '' OR LOWER(COALESCE(subject_name, '')) LIKE LOWER(?))
+         ORDER BY id DESC LIMIT 10`,
+        filterSubj,
+        `%${filterSubj}%`,
+      )
+    : all<any>(
+        `SELECT id, subject_name, question_text, solution_text, notes AS wrong_approach
+         FROM gate_mistakes
+         WHERE section != 'RTU Exam'
+           AND (? = '' OR LOWER(COALESCE(subject_name, '')) LIKE LOWER(?))
+         ORDER BY id DESC LIMIT 10`,
+        filterSubj,
+        `%${filterSubj}%`,
+      );
 
   if (mistakes.length > 0) {
     ensureSpace(35);
-    page.drawText('PART II: NEGATIVE-MARK TRAPS & COMMON MISTAKES NOTEBOOK', {
+    page.drawText(`PART III: PERSONAL ${opts.examTrack} MISTAKE TRAPS & COMMON PITFALLS`, {
       x: margin,
       y,
       size: 10,
@@ -703,10 +791,10 @@ export async function compileCheatSheetPdf(opts: {
     y -= 14;
 
     for (const m of mistakes) {
-      ensureSpace(50);
+      ensureSpace(46);
       mistakeCount++;
 
-      const qHeader = sanitize(`[${m.subject_name || 'GATE'}] Question Pitfall #${m.id}`);
+      const qHeader = sanitize(`[${m.subject_name || opts.examTrack}] Trap #${m.id}`);
       page.drawText(qHeader, {
         x: margin,
         y,
@@ -716,23 +804,23 @@ export async function compileCheatSheetPdf(opts: {
       });
       y -= 11;
 
-      const qSnippet = sanitize(`Problem: ${m.question_text.slice(0, 180)}...`);
-      const wrappedQ = wrapLines(qSnippet, fontRegular, 7.5, contentWidth);
+      const qSnippet = sanitize(`Problem: ${String(m.question_text || '').slice(0, 170)}`);
+      const wrappedQ = wrapLines(qSnippet, fontRegular, 7.5, contentWidth - 10);
       for (const line of wrappedQ.slice(0, 2)) {
         page.drawText(line, { x: margin + 8, y, size: 7.5, font: fontRegular, color: rgb(0.25, 0.25, 0.25) });
         y -= 10;
       }
 
       if (m.solution_text) {
-        const solSnippet = sanitize(`Trap / Correct Method: ${m.solution_text.slice(0, 150)}...`);
-        const wrappedSol = wrapLines(solSnippet, fontBold, 7.5, contentWidth);
+        const solSnippet = sanitize(`Fix / Correct Method: ${String(m.solution_text).slice(0, 150)}`);
+        const wrappedSol = wrapLines(solSnippet, fontBold, 7.5, contentWidth - 10);
         for (const line of wrappedSol.slice(0, 2)) {
           page.drawText(line, { x: margin + 8, y, size: 7.5, font: fontBold, color: rgb(0.1, 0.45, 0.2) });
           y -= 10;
         }
       }
 
-      y -= 6;
+      y -= 5;
     }
   }
 
@@ -740,7 +828,7 @@ export async function compileCheatSheetPdf(opts: {
   const totalPages = doc.getPageCount();
   for (let i = 0; i < totalPages; i++) {
     const p = doc.getPage(i);
-    const footer = `Page ${i + 1} of ${totalPages} · MECHSTUDY OS — Last-Day Rapid Revision Companion`;
+    const footer = `Page ${i + 1} of ${totalPages} · MECHSTUDY OS — Last-Night PYQ-Weighted Cheat Sheet (${opts.examTrack})`;
     p.drawText(footer, {
       x: margin + (contentWidth - fontRegular.widthOfTextAtSize(footer, 7.5)) / 2,
       y: 20,
@@ -752,7 +840,7 @@ export async function compileCheatSheetPdf(opts: {
 
   await mkdir(dirname(opts.outPath), { recursive: true });
   await writeFile(opts.outPath, await doc.save());
-  return { outPath: opts.outPath, pages: totalPages, formulaCount, mistakeCount };
+  return { outPath: opts.outPath, pages: totalPages, formulaCount, mistakeCount, topicCount };
 }
 
 /**

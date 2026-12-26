@@ -794,6 +794,16 @@ export function FlashcardDeck() {
                       ? (deckMode === 'QUESTION_REVISION' ? 'Solution & Answer (Back)' : 'Formula, Concept & Exam Notes (Back)')
                       : (deckMode === 'QUESTION_REVISION' ? 'Practice Question (Front)' : 'Revision Prompt (Front)')}
                   </div>
+                  {currentCard.diagram_path && ((currentCard.diagram_side || 'front') === (isFlipped ? 'back' : 'front')) && (
+                    <div className="mb-4 flex justify-center">
+                      <img
+                        src={currentCard.diagram_path}
+                        alt={currentCard.title}
+                        className="max-h-56 rounded-xl border border-[var(--color-border)] bg-black/25 object-contain p-1.5 shadow-sm"
+                        data-testid="flashcard-diagram-img"
+                      />
+                    </div>
+                  )}
                   <CardContent text={isFlipped ? currentCard.back : currentCard.front} />
                 </div>
 

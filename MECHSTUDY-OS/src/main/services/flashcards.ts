@@ -1,12 +1,18 @@
+import { app } from 'electron';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { all, get, run } from '../db';
 import type {
+  CreateDiagramFlashcardRequest,
   FlashcardDeckMode,
   FlashcardItem,
   FlashcardSourceType,
   FlashcardSubjectSheet,
 } from '../../shared/types';
 import { awardXp } from './gamification';
+import { decodeSafeImageDataUrl, resolveAssetWithinBaseDir } from './flashcardsHelpers';
 import { generateSubjectFlashcardsWithGemini, getEffectiveApiKey } from './ai/gemini';
 
 export function listFlashcards(filter?: {
@@ -81,6 +87,8 @@ export function createFlashcard(card: {
   exam_type?: string;
   semester?: number;
   unit_number?: number;
+  diagram_path?: string | null;
+  diagram_side?: 'front' | 'back';
 }): FlashcardItem {
   const inferredDeckMode: FlashcardDeckMode =
     card.deck_mode ||
@@ -93,9 +101,9 @@ export function createFlashcard(card: {
   const info = run(
     `INSERT INTO flashcards (
       source_type, deck_mode, source_id, title, front, back, subject_name, topic_name,
-      exam_type, semester, unit_number,
+      exam_type, semester, unit_number, diagram_path, diagram_side,
       interval_days, ease_factor, repetitions, next_review_date, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2.5, 0, date('now'), datetime('now'), datetime('now'))`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 2.5, 0, date('now'), datetime('now'), datetime('now'))`,
     card.source_type,
     inferredDeckMode,
     card.source_id || null,
@@ -106,10 +114,43 @@ export function createFlashcard(card: {
     card.topic_name || null,
     card.exam_type || 'RTU',
     card.semester ?? null,
-    card.unit_number ?? null
+    card.unit_number ?? null,
+    card.diagram_path ?? null,
+    card.diagram_side === 'back' ? 'back' : 'front',
   );
 
   return get<FlashcardItem>('SELECT * FROM flashcards WHERE id = ?', info.lastInsertRowid)!;
+}
+
+/**
+ * Save a cropped diagram image from PDF Reader into `userData/flashcard-diagrams/`
+ * (never modifying source PDFs) and persist a diagram-backed flashcard served via
+ * `mechstudy://flashcard-diagram/<filename>`.
+ */
+export async function createDiagramFlashcard(req: CreateDiagramFlashcardRequest): Promise<FlashcardItem> {
+  const { buffer, ext } = decodeSafeImageDataUrl(req.imageDataUrl);
+  const diagramsDir = join(app.getPath('userData'), 'flashcard-diagrams');
+  await mkdir(diagramsDir, { recursive: true });
+
+  const safeFilename = `diagram_${Date.now()}_${randomUUID().slice(0, 8)}${ext}`;
+  const outFile = resolveAssetWithinBaseDir(diagramsDir, safeFilename);
+  await writeFile(outFile, buffer);
+
+  const protocolUrl = `mechstudy://flashcard-diagram/${safeFilename}`;
+  return createFlashcard({
+    source_type: 'HIGHLIGHT',
+    deck_mode: req.deckMode || 'CONCEPT_REVISION',
+    title: req.title.trim() || 'PDF Diagram Flashcard',
+    front: req.front.trim() || 'Identify and explain the cropped diagram shown above.',
+    back: req.back.trim() || 'Review the diagram annotations, governing equation, and boundary conditions.',
+    subject_name: req.subjectName,
+    topic_name: req.topicName,
+    exam_type: req.examType || 'RTU',
+    semester: req.semester,
+    unit_number: req.unitNumber,
+    diagram_path: protocolUrl,
+    diagram_side: req.diagramSide === 'back' ? 'back' : 'front',
+  });
 }
 
 export function updateFlashcard(

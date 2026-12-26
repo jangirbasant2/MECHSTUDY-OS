@@ -7,6 +7,8 @@ export function redactSensitiveData(text: string): string {
   return text
     // Redact Google AI Studio / Gemini API keys
     .replace(/AIzaSy[A-Za-z0-9_-]{33}/g, 'AIzaSy[REDACTED_API_KEY]')
+    // Redact OpenRouter API keys
+    .replace(/sk-or-(?:v\d+-)?[A-Za-z0-9_-]{16,}/gi, 'sk-or-[REDACTED_OPENROUTER_KEY]')
     // Redact Bearer or Session tokens
     .replace(/(bearer\s+|token[:=]\s*["']?)[a-zA-Z0-9_-]{20,}/gi, '$1[REDACTED_TOKEN]')
     // Redact SMTP or user passwords in connection strings / payloads

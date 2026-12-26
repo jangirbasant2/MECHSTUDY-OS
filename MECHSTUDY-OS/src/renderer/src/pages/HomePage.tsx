@@ -13,7 +13,7 @@ import {
   dateLabel, hours, pct, relativeDays, todayIso,
 } from '../lib/format';
 import type {
-  AnalyticsSummary, DocumentRow, ProgressSummary, ReviewRow, TaskRow, UserProfile, DueRevisionTopic,
+  AnalyticsSummary, DocumentRow, ProgressSummary, ReviewRow, SubjectExamDateRecord, TaskRow, UserProfile, DueRevisionTopic,
 } from '../../../shared/types';
 
 export function HomePage() {
@@ -38,23 +38,31 @@ export function HomePage() {
   const [rtu, setRtu] = React.useState<ProgressSummary | null>(null);
   const [gate, setGate] = React.useState<ProgressSummary | null>(null);
   const [analytics, setAnalytics] = React.useState<AnalyticsSummary | null>(null);
+  const [subjectExamDates, setSubjectExamDates] = React.useState<SubjectExamDateRecord[]>([]);
   const [starting, setStarting] = React.useState<number | null>(null);
   const [drillOpen, setDrillOpen] = React.useState(false);
 
   const daysRemaining = React.useMemo(() => {
-    // RTU End-Sem Target: ~Jan 2026 / 45 days; GATE ME 2027: Feb 6, 2027
+    if (activeExamMode !== 'GATE') {
+      const upcoming = subjectExamDates
+        .map(s => s.daysLeft)
+        .filter((d): d is number => d !== null && d >= 0)
+        .sort((a, b) => a - b);
+      if (upcoming.length > 0) return Math.max(1, upcoming[0]);
+    }
+    // GATE ME 2027: Feb 6, 2027; default RTU target 45 days when no exam date saved
     const targetDate = activeExamMode === 'GATE'
       ? new Date('2027-02-06T00:00:00')
       : new Date(Date.now() + 45 * 24 * 60 * 60 * 1000);
     const diff = Math.ceil((targetDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
     return Math.max(1, diff);
-  }, [activeExamMode]);
+  }, [activeExamMode, subjectExamDates]);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [t, docs, r, rtuP, gateP, a, prof, revs] = await Promise.all([
+      const [t, docs, r, rtuP, gateP, a, prof, revs, examDates] = await Promise.all([
         api.tasks.list({ date: todayIso() }),
         api.library.list(),
         api.review.due(6),
@@ -63,6 +71,7 @@ export function HomePage() {
         api.analytics.summary(),
         api.gamification.getProfile().catch(() => null),
         api.gamification.getDueRevisions().catch(() => []),
+        api.tasks.listSubjectExamDates({ examMode: activeExamMode === 'GATE' ? 'GATE' : 'RTU', semester: 3 }).catch(() => []),
       ]);
       setTasks(t);
       setTotalDocs(docs.length);
@@ -73,14 +82,27 @@ export function HomePage() {
       setAnalytics(a);
       if (prof) setProfile(prof);
       if (revs) setDueRevisions(revs);
+      setSubjectExamDates(examDates);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeExamMode]);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => {
+    void load();
+    const unsubRefresh = api.tasks?.onRefresh?.(() => {
+      void load();
+    });
+    const unsubLectures = api.lectures?.onUpdated?.(() => {
+      void load();
+    });
+    return () => {
+      unsubRefresh?.();
+      unsubLectures?.();
+    };
+  }, [load]);
 
   const startTask = async (task: TaskRow) => {
     setStarting(task.id);
@@ -483,17 +505,34 @@ export function HomePage() {
                 </div>
                 <ProgressBar value={rtu.totals.percent} />
                 <div className="mt-3 space-y-1.5">
-                  {rtu.subjects.filter(s => !s.is_practical).slice(0, 6).map(s => (
-                    <div key={s.id} className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[11.5px]">{s.name}</span>
-                      <div className="w-[70px]">
-                        <ProgressBar value={pct(s.completed, s.total)} height={4} />
-                      </div>
-                      <span className="w-7 text-right text-[10px] tabular-nums" style={{ color: 'var(--color-faint)' }}>
-                        {pct(s.completed, s.total)}%
-                      </span>
-                    </div>
-                  ))}
+                  {(subjectExamDates.length > 0 && activeExamMode !== 'GATE'
+                    ? subjectExamDates.slice(0, 6).map(s => (
+                        <div key={s.subjectId} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate text-[11.5px]">{s.subjectName}</span>
+                          {s.daysLeft != null && s.daysLeft >= 0 && (
+                            <span className="text-[9.5px] font-semibold" style={{ color: s.daysLeft <= 7 ? 'var(--color-danger)' : 'var(--color-muted)' }}>
+                              {s.daysLeft}d
+                            </span>
+                          )}
+                          <div className="w-[70px]">
+                            <ProgressBar value={s.readinessPercent} height={4} />
+                          </div>
+                          <span className="w-7 text-right text-[10px] tabular-nums" style={{ color: 'var(--color-faint)' }}>
+                            {s.readinessPercent}%
+                          </span>
+                        </div>
+                      ))
+                    : rtu.subjects.filter(s => !s.is_practical).slice(0, 6).map(s => (
+                        <div key={s.id} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate text-[11.5px]">{s.name}</span>
+                          <div className="w-[70px]">
+                            <ProgressBar value={pct(s.completed, s.total)} height={4} />
+                          </div>
+                          <span className="w-7 text-right text-[10px] tabular-nums" style={{ color: 'var(--color-faint)' }}>
+                            {pct(s.completed, s.total)}%
+                          </span>
+                        </div>
+                      )))}
                 </div>
                 <div className="mt-3 flex gap-3 text-[10.5px]" style={{ color: 'var(--color-muted)' }}>
                   <span className="inline-flex items-center gap-1">

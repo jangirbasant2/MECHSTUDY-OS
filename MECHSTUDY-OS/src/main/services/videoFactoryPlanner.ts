@@ -9,6 +9,7 @@ import {
   type PlannerUnitInput,
   type RawVideoPlanItem,
 } from './videoFactoryHelpers';
+import type { VideoFactoryPacingMode } from '../../shared/types';
 
 function loadSubjectUnitsAndTopics(subjectId: number): {
   subject: { id: number; name: string; code: string | null; semester: number | null };
@@ -112,12 +113,14 @@ export async function planSubjectLectureVideos(opts: {
   subjectId: number;
   mode: 'RTU' | 'GATE';
   chunkCount: number;
+  pacingMode?: VideoFactoryPacingMode;
   apiKey?: string;
 }): Promise<{
   subject: { id: number; name: string; code: string | null; semester: number | null };
   items: PlannedVideoItem[];
   usedGemini: boolean;
 }> {
+  const pacingMode: VideoFactoryPacingMode = opts.pacingMode === 'deep' ? 'deep' : 'sprint';
   const { subject, units } = loadSubjectUnitsAndTopics(opts.subjectId);
   const { pyqsByUnit, fallbackPyqs } = loadSubjectPyqsByUnit(opts.subjectId, subject.name, opts.mode);
 
@@ -136,13 +139,19 @@ export async function planSubjectLectureVideos(opts: {
         topics: u.topics.map(t => t.title),
       }));
 
+      const pacingRule =
+        pacingMode === 'sprint'
+          ? `2. EXAM-SPRINT PACING (URGENT PREP): Group closely related topics inside each unit logically into ONLY 2 to 3 high-yield Explainer videos per unit (~10–15 total videos across 5 units). Group adjacent topics in exact syllabus order so ZERO topics are skipped while saving quota and watch time.`
+          : `2. DEEP GRANULAR PACING: Plan focused ~8–10 minute videos (typically 1 sub-topic per video; 3–6 videos per unit) rather than cramming a dense unit together.`;
+
       const prompt = `You are an expert Mechanical Engineering curriculum designer planning NotebookLM **Explainer** Video Overviews (max ~10 minutes each) for "${subject.name}" (${opts.mode} Syllabus).
 
-STRICT COVERAGE & DUAL-PROMPT RULES:
+STRICT COVERAGE, PEDAGOGICAL ORDER & DUAL-PROMPT RULES:
 1. ZERO SKIPPED TOPICS: Every single topic listed in every unit MUST appear inside at least one planned video's "topicTitles" array. Use the exact topic title strings.
-2. GRANULAR FOCUSED VIDEOS: Explainer videos work best around 8–10 minutes per video. Err on the side of MORE focused videos rather than cramming a dense unit into 1–2 videos (e.g., 5 topics -> 3–5 focused videos).
-3. PDF CHUNK INDEX: There are ${Math.max(1, opts.chunkCount)} source PDF chunk(s) indexed 0 to ${Math.max(0, opts.chunkCount - 1)}. Assign each video to the most likely "chunkIndex".
-4. DUAL LESSON-SPECIFIC PROMPTS FOR EVERY VIDEO:
+${pacingRule}
+3. STRICT LEARNING ORDER ("lessonOrder"): Assign sequential integer "lessonOrder": 1, 2, 3... within each unit strictly following: Basics & Definitions -> Core Derivations/Principles -> Applications & Numericals -> Advanced/Final Unit Topics.
+4. PDF CHUNK INDEX: There are ${Math.max(1, opts.chunkCount)} source PDF chunk(s) indexed 0 to ${Math.max(0, opts.chunkCount - 1)}. Assign each video to the most likely "chunkIndex".
+5. DUAL LESSON-SPECIFIC PROMPTS FOR EVERY VIDEO:
    - "topicPrompt": Clear beginner-friendly walkthrough of the lesson's exact sub-topics + a concrete step-by-step worked numerical example applying the formula (never just formula name/origin) + 1 PYQ focus.
    - "visualPrompt": Tailored visual direction for THIS specific lesson's diagrams/equations/graphs (e.g., Mohr's circle construction, SFD/BMD curves, P-V/T-s cycles, Free-Body Diagrams, crystal unit cells) explicitly enforcing continuous teaching motion (NO static PowerPoint slides), live handwriting/typing reveal of derivations, animated arrows/highlights, and dark/slate whiteboard clarity.
 
@@ -156,6 +165,7 @@ Return ONLY valid JSON:
   "videos": [
     {
       "unitNumber": 1,
+      "lessonOrder": 1,
       "videoTitle": "Short clear lecture title",
       "topicTitles": ["Exact topic title from unit"],
       "chunkIndex": 0,
@@ -189,6 +199,7 @@ Return ONLY valid JSON:
       if (Array.isArray(parsed?.videos) && parsed.videos.length > 0) {
         rawItems = parsed.videos.map((v: any) => ({
           unitNumber: Number(v.unitNumber),
+          lessonOrder: v.lessonOrder != null ? Number(v.lessonOrder) : undefined,
           videoTitle: String(v.videoTitle || '').trim(),
           topicTitles: Array.isArray(v.topicTitles) ? v.topicTitles.map(String) : [],
           chunkIndex: v.chunkIndex != null ? Number(v.chunkIndex) : undefined,
@@ -213,6 +224,7 @@ Return ONLY valid JSON:
     subjectName: subject.name,
     mode: opts.mode,
     chunkCount: Math.max(1, opts.chunkCount),
+    pacingMode,
   });
 
   return { subject, items, usedGemini };

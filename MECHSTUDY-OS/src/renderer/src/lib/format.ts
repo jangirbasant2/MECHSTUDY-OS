@@ -80,9 +80,27 @@ export function relativeDays(iso: string | null | undefined): string {
 }
 
 export function todayIso(): string {
-  const d = new Date();
-  const tz = d.getTimezoneOffset() * 60000;
-  return new Date(d.getTime() - tz).toISOString().slice(0, 10);
+  return localDateIso(0);
+}
+
+/** Local calendar date (`YYYY-MM-DD`) shifted by `offsetDays`, immune to UTC midnight rollovers. */
+export function localDateIso(offsetDays = 0): string {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/** Convert an ISO/SQLite timestamp to its local calendar `YYYY-MM-DD` date string. */
+export function dbTimestampLocalDate(iso: string | null | undefined): string {
+  const d = parseDbDate(iso);
+  if (!d) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
 
 export function pct(part: number, total: number): number {

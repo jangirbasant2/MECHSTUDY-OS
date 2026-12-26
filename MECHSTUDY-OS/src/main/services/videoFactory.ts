@@ -10,31 +10,49 @@ import {
   buildSubjectStudyRoadmapSteps,
   detectNotebookLmQuotaError,
   findCoveredExistingLectureForItem,
-  isRetryDue,
   matchArtifactTitleToTarget,
   normalizeVideoFactorySettings,
+  orderSubjectsForSem3Batch,
   parseNotebookLmResetTime,
   resolveItemVisualPrompt,
   resolveVideoOutputBaseDir,
   sanitizePathSegment,
   selectCompletedJobsToPrune,
 } from './videoFactoryHelpers';
+import {
+  claimNextPendingItemInDb,
+  createAccountInDb,
+  ensurePrimaryAccountInDb,
+  getAccountNotebookUrlInDb,
+  getEarliestAccountRetryAfterInDb,
+  isRetryDue,
+  listAccountsInDb,
+  markAccountRateLimitedAndReleaseItemInDb,
+  releaseClaimedItemIfNotReadyInDb,
+  saveAccountNotebookUrlInDb,
+} from './videoFactoryPool';
 import { selectSubjectSourcePdfs, splitPdfForNotebookLm } from './videoFactorySources';
 import { planSubjectLectureVideos } from './videoFactoryPlanner';
 import {
   checkNotebookLmAuthStatus,
+  disconnectNotebookLmCdp,
   executeNotebookLmVideoItem,
   getDownloadsVideoDir,
+  getNlmProfileDir,
+  hasSavedProfileCookies,
   NotebookLmStepError,
   openNotebookLmLoginWindow,
   runNotebookLmReadySweep,
+  type NotebookLmAccountTarget,
   type SweptCardDownloadPayload,
 } from './notebooklmAutomation';
 import type {
   LectureRow,
+  NlmAccountRecord,
   NotebookLmAuthStatus,
   SubjectStudyRoadmap,
   SyncReadyVideosResult,
+  VideoFactoryPacingMode,
   VideoFactoryProgressEvent,
   VideoFactorySettings,
   VideoGenChunkInfo,
@@ -50,6 +68,7 @@ type ProgressListener = (ev: VideoFactoryProgressEvent) => void;
 
 const listeners = new Set<ProgressListener>();
 const activeJobControllers = new Map<number, AbortController>();
+const activeWorkerAccountIds = new Set<number>();
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
 let schedulerRunning = false;
 
@@ -94,6 +113,8 @@ function mapJobRow(row: any): VideoGenJobRecord {
     source_docs: sourceDocs,
     chunk_files: chunkFiles,
     status: row.status as VideoGenJobStatus,
+    pacing_mode: row.pacing_mode === 'deep' ? 'deep' : 'sprint',
+    batch_group_id: row.batch_group_id ?? null,
     total_items: Number(row.total_items || 0),
     completed_items: Number(row.completed_items || 0),
     cooldown_hours: Number(row.cooldown_hours || 5),
@@ -122,6 +143,7 @@ function mapItemRow(row: any): VideoGenItemRecord {
     id: Number(row.id),
     job_id: Number(row.job_id),
     sort_order: Number(row.sort_order || 0),
+    lesson_order: Number(row.lesson_order || row.sort_order || 0),
     unit_id: row.unit_id != null ? Number(row.unit_id) : null,
     unit_number: row.unit_number != null ? Number(row.unit_number) : null,
     unit_title: String(row.unit_title || 'General'),
@@ -142,6 +164,10 @@ function mapItemRow(row: any): VideoGenItemRecord {
     output_path: row.output_path ?? null,
     lecture_id: row.lecture_id != null ? Number(row.lecture_id) : null,
     nlm_artifact_signature: row.nlm_artifact_signature ?? null,
+    claimed_by_account_id: row.claimed_by_account_id != null ? Number(row.claimed_by_account_id) : null,
+    generated_by_account_id: row.generated_by_account_id != null ? Number(row.generated_by_account_id) : null,
+    claimed_by_label: row.claimed_by_label ?? null,
+    generated_by_label: row.generated_by_label ?? null,
     error_message: row.error_message ?? null,
     attempts: Number(row.attempts || 0),
     created_at: String(row.created_at),
@@ -185,11 +211,13 @@ function reconcileJobCounters(jobId: number): VideoGenJobRecord | null {
 
 export function getVideoFactorySettings(): VideoFactorySettings {
   const fmtRaw = getSetting('videoFactory.format', 'explainer');
+  const pacingRaw = getSetting('videoFactory.pacingMode', 'sprint');
   const cooldownRaw = Number(getSetting('videoFactory.cooldownHours', '5'));
   const historyLimitRaw = Number(getSetting('videoFactory.historyLimit', '5'));
   const autoSweepRaw = getSetting('videoFactory.autoSweep', 'true');
   return normalizeVideoFactorySettings({
     format: fmtRaw as VideoFactorySettings['format'],
+    pacingMode: pacingRaw as VideoFactorySettings['pacingMode'],
     cooldownHours: cooldownRaw,
     historyLimit: historyLimitRaw,
     autoSweep: autoSweepRaw !== 'false',
@@ -202,11 +230,102 @@ export function updateVideoFactorySettings(
   const current = getVideoFactorySettings();
   const next = normalizeVideoFactorySettings({ ...current, ...patch });
   setSetting('videoFactory.format', next.format);
+  setSetting('videoFactory.pacingMode', next.pacingMode);
   setSetting('videoFactory.cooldownHours', String(next.cooldownHours));
   setSetting('videoFactory.historyLimit', String(next.historyLimit));
   setSetting('videoFactory.autoSweep', next.autoSweep ? 'true' : 'false');
   pruneCompletedVideoGenJobs(next.historyLimit);
   return next;
+}
+
+function toAccountTarget(account: NlmAccountRecord): NotebookLmAccountTarget {
+  return {
+    accountId: account.id,
+    label: account.label,
+    profileDir: account.profile_dir,
+    preferredPort: account.cdp_port,
+  };
+}
+
+/** Ensure Account 1 (existing `nlm-chrome-profile`) is seeded, heal expired cooldowns, and return all accounts. */
+export function listNlmAccounts(): NlmAccountRecord[] {
+  const db = getDb();
+  const primaryDir = getNlmProfileDir(1);
+  const hasPrimaryCookies =
+    hasSavedProfileCookies(primaryDir) && getSetting('notebooklm.systemSignedIn', 'false') === 'true';
+  ensurePrimaryAccountInDb(db, primaryDir, hasPrimaryCookies);
+  return listAccountsInDb(db, new Date(), activeWorkerAccountIds);
+}
+
+/** Add another Google Chrome/Edge NotebookLM account on its own profile directory + 127.0.0.1 CDP port and open sign-in. */
+export async function addNlmAccount(label?: string): Promise<NlmAccountRecord> {
+  listNlmAccounts();
+  const db = getDb();
+  const account = createAccountInDb(db, app.getPath('userData'), label);
+  const auth = await openNotebookLmLoginWindow(toAccountTarget(account));
+  if (auth.signedIn) {
+    run(`UPDATE nlm_accounts SET status = 'ready', updated_at = datetime('now') WHERE id = ?`, account.id);
+  }
+  const latest = listNlmAccounts().find(a => a.id === account.id) ?? account;
+  return {
+    ...latest,
+    system_browser: auth.systemBrowser ?? null,
+    window_open: auth.windowOpen,
+  };
+}
+
+/** Remove a secondary NotebookLM account cleanly (primary Account 1 is protected). */
+export async function removeNlmAccount(accountId: number): Promise<boolean> {
+  const row = get<{ id: number; is_primary: number }>('SELECT id, is_primary FROM nlm_accounts WHERE id = ?', Number(accountId));
+  if (!row || row.is_primary) {
+    throw new Error('Primary Account 1 cannot be removed.');
+  }
+  await disconnectNotebookLmCdp(Number(accountId)).catch(() => {});
+  const res = run('DELETE FROM nlm_accounts WHERE id = ? AND is_primary = 0', Number(accountId));
+  return res.changes > 0;
+}
+
+/** Passively or live-check auth status for a single NotebookLM account and persist its `ready`/`signed_out` state. */
+export async function checkNlmAccountAuth(accountId: number): Promise<NlmAccountRecord> {
+  const accounts = listNlmAccounts();
+  const acc = accounts.find(a => a.id === Number(accountId));
+  if (!acc) throw new Error(`NotebookLM account ${accountId} not found.`);
+
+  const auth = await checkNotebookLmAuthStatus(toAccountTarget(acc));
+  if (auth.signedIn) {
+    if (acc.status === 'signed_out') {
+      run(`UPDATE nlm_accounts SET status = 'ready', last_error = NULL, updated_at = datetime('now') WHERE id = ?`, acc.id);
+    }
+  } else if (acc.status === 'ready') {
+    run(`UPDATE nlm_accounts SET status = 'signed_out', updated_at = datetime('now') WHERE id = ?`, acc.id);
+  }
+
+  const updated = listNlmAccounts().find(a => a.id === acc.id) ?? acc;
+  return {
+    ...updated,
+    system_browser: auth.systemBrowser ?? null,
+    window_open: auth.windowOpen,
+  };
+}
+
+/** Open or reuse the isolated Chrome/Edge window for a specific NotebookLM account so user can sign into Google once. */
+export async function openNlmAccountSignIn(accountId?: number): Promise<NlmAccountRecord> {
+  const accounts = listNlmAccounts();
+  const acc =
+    (accountId ? accounts.find(a => a.id === Number(accountId)) : accounts.find(a => a.is_primary)) ??
+    accounts[0];
+  if (!acc) throw new Error('No NotebookLM accounts available.');
+
+  const auth = await openNotebookLmLoginWindow(toAccountTarget(acc));
+  if (auth.signedIn) {
+    run(`UPDATE nlm_accounts SET status = 'ready', last_error = NULL, updated_at = datetime('now') WHERE id = ?`, acc.id);
+  }
+  const updated = listNlmAccounts().find(a => a.id === acc.id) ?? acc;
+  return {
+    ...updated,
+    system_browser: auth.systemBrowser ?? null,
+    window_open: auth.windowOpen,
+  };
 }
 
 /** Auto-prune completed jobs beyond `keepLimit` (default 5); never deletes lectures or disk `.mp4` files. */
@@ -277,7 +396,14 @@ export function getVideoGenJobDetail(jobId: number): VideoGenJobDetail | null {
   const jobRow = get<any>('SELECT * FROM video_gen_jobs WHERE id = ?', Number(jobId));
   if (!jobRow) return null;
   const itemRows = all<any>(
-    'SELECT * FROM video_gen_items WHERE job_id = ? ORDER BY sort_order ASC, id ASC',
+    `SELECT i.*,
+            ca.label AS claimed_by_label,
+            ga.label AS generated_by_label
+     FROM video_gen_items i
+     LEFT JOIN nlm_accounts ca ON ca.id = i.claimed_by_account_id
+     LEFT JOIN nlm_accounts ga ON ga.id = i.generated_by_account_id
+     WHERE i.job_id = ?
+     ORDER BY i.sort_order ASC, i.id ASC`,
     Number(jobId),
   );
   return {
@@ -290,6 +416,9 @@ export async function createVideoGenPlan(input: {
   subjectId: number;
   mode?: 'RTU' | 'GATE';
   cooldownHours?: number;
+  pacingMode?: VideoFactoryPacingMode;
+  batchGroupId?: string | null;
+  initialStatus?: 'paused' | 'queued';
   autoStart?: boolean;
 }): Promise<VideoGenJobDetail> {
   const db = getDb();
@@ -314,6 +443,10 @@ export async function createVideoGenPlan(input: {
 
   const vfSettings = getVideoFactorySettings();
   const mode: 'RTU' | 'GATE' = input.mode === 'GATE' || subRow.exam_type === 'GATE' ? 'GATE' : 'RTU';
+  const pacingMode: VideoFactoryPacingMode =
+    input.pacingMode === 'deep' || input.pacingMode === 'sprint'
+      ? input.pacingMode
+      : vfSettings.pacingMode;
   const cooldownHours = input.cooldownHours && Number(input.cooldownHours) > 0
     ? Number(input.cooldownHours)
     : vfSettings.cooldownHours;
@@ -331,22 +464,25 @@ export async function createVideoGenPlan(input: {
     ? await splitPdfForNotebookLm(sourceDocs, tempRoot)
     : [];
 
-  // 3. Plan granular unit & topic videos with mandatory interactive prompts
+  // 3. Plan unit & topic videos in strict pedagogical order with dual interactive prompts
   const plan = await planSubjectLectureVideos({
     subjectId: subRow.id,
     mode,
     chunkCount: Math.max(1, chunks.length),
+    pacingMode,
   });
 
   const notebookName = `MECHSTUDY — ${subRow.name}`;
+  const startStatus = input.initialStatus === 'queued' ? 'queued' : 'paused';
   let createdJobId = 0;
 
   tx(() => {
     const res = run(
       `INSERT INTO video_gen_jobs (
         mode, semester, subject_id, subject_name, subject_code, notebook_name,
-        source_docs_json, chunk_files_json, status, total_items, completed_items, cooldown_hours
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'paused', ?, 0, ?)`,
+        source_docs_json, chunk_files_json, status, pacing_mode, batch_group_id,
+        total_items, completed_items, cooldown_hours
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       mode,
       mode === 'RTU' ? subRow.semester : null,
       subRow.id,
@@ -355,6 +491,9 @@ export async function createVideoGenPlan(input: {
       notebookName,
       JSON.stringify(sourceDocs),
       JSON.stringify(chunks),
+      startStatus,
+      pacingMode,
+      input.batchGroupId ?? null,
       plan.items.length,
       cooldownHours,
     );
@@ -363,12 +502,13 @@ export async function createVideoGenPlan(input: {
     for (const item of plan.items) {
       run(
         `INSERT INTO video_gen_items (
-          job_id, sort_order, unit_id, unit_number, unit_title,
+          job_id, sort_order, lesson_order, unit_id, unit_number, unit_title,
           topic_ids_json, topic_titles_json, video_title, prompt_text, visual_prompt,
           pyq_reference, chunk_index, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
         createdJobId,
         item.sortOrder,
+        item.lessonOrder,
         item.unitId,
         item.unitNumber,
         item.unitTitle,
@@ -382,6 +522,9 @@ export async function createVideoGenPlan(input: {
       );
     }
   });
+
+  // Immediately mark any already-imported lectures completed so nothing is duplicated
+  reconcileJobItemsAgainstExistingLectures(createdJobId);
 
   if (input.autoStart) {
     void startOrResumeVideoGenJob(createdJobId, { forceResumeNow: true }).catch((err) => {
@@ -407,9 +550,117 @@ export async function createVideoGenPlan(input: {
   return getVideoGenJobDetail(createdJobId)!;
 }
 
+/**
+ * 1-click Semester 3 Batch Queue: queues all 6 core RTU Sem 3 theory subjects
+ * (Material Science first, resuming any active job without duplicating already-imported videos,
+ * strictly excluding Technical Communication & labs).
+ */
+export async function createSem3BatchVideoPlan(input?: {
+  cooldownHours?: number;
+  pacingMode?: VideoFactoryPacingMode;
+  autoStart?: boolean;
+}): Promise<{
+  batchGroupId: string;
+  jobs: VideoGenJobRecord[];
+  skippedSubjects: string[];
+  resumedExistingCount: number;
+}> {
+  const vfSettings = getVideoFactorySettings();
+  const pacingMode: VideoFactoryPacingMode =
+    input?.pacingMode === 'deep' || input?.pacingMode === 'sprint'
+      ? input.pacingMode
+      : vfSettings.pacingMode;
+  const cooldownHours = input?.cooldownHours && Number(input.cooldownHours) > 0
+    ? Number(input.cooldownHours)
+    : vfSettings.cooldownHours;
+
+  const sem3Rows = all<{ id: number; code: string | null; name: string; semester: number | null; is_practical: number }>(
+    `SELECT s.id, s.code, s.name, s.semester, s.is_practical
+     FROM subjects s
+     JOIN syllabus_versions v ON v.id = s.version_id
+     WHERE v.exam_type = 'RTU' AND s.semester = 3`,
+  );
+
+  const orderedSubjects = orderSubjectsForSem3Batch(sem3Rows);
+  const batchGroupId = `sem3-batch-${Date.now()}`;
+  const jobs: VideoGenJobRecord[] = [];
+  const skippedSubjects: string[] = [];
+  let resumedExistingCount = 0;
+
+  for (let idx = 0; idx < orderedSubjects.length; idx++) {
+    const sub = orderedSubjects[idx];
+
+    const existingActive = get<any>(
+      `SELECT * FROM video_gen_jobs
+       WHERE subject_id = ? AND mode = 'RTU' AND status IN ('running', 'rate_limited', 'paused', 'queued', 'planning')
+       ORDER BY id DESC LIMIT 1`,
+      sub.id,
+    );
+
+    if (existingActive) {
+      reconcileJobItemsAgainstExistingLectures(Number(existingActive.id));
+      const updatedExisting = reconcileJobCounters(Number(existingActive.id));
+      if (updatedExisting && updatedExisting.status === 'completed') {
+        skippedSubjects.push(sub.name);
+        continue;
+      }
+
+      const nextStatus = existingActive.status === 'running' ? 'running' : 'queued';
+      run(
+        `UPDATE video_gen_jobs SET batch_group_id = ?, status = ?, updated_at = datetime('now') WHERE id = ?`,
+        batchGroupId,
+        nextStatus,
+        existingActive.id,
+      );
+      const adopted = getVideoGenJobDetail(Number(existingActive.id))?.job;
+      if (adopted) {
+        jobs.push(adopted);
+        resumedExistingCount++;
+      }
+      continue;
+    }
+
+    try {
+      const detail = await createVideoGenPlan({
+        subjectId: sub.id,
+        mode: 'RTU',
+        cooldownHours,
+        pacingMode,
+        batchGroupId,
+        initialStatus: 'queued',
+        autoStart: false,
+      });
+      const reconciled = reconcileJobCounters(detail.job.id) ?? detail.job;
+      if (reconciled.status === 'completed') {
+        skippedSubjects.push(sub.name);
+      } else {
+        jobs.push(reconciled);
+      }
+    } catch (planErr) {
+      const msg = planErr instanceof Error ? planErr.message : String(planErr);
+      console.warn(`[NLM] Batch skipped ${sub.name} (${sub.code ?? 'no-code'}): ${msg}`);
+      skippedSubjects.push(sub.name);
+    }
+  }
+
+  const autoStart = input?.autoStart !== false;
+  if (autoStart && jobs.length > 0) {
+    const runningAlready = jobs.find(j => j.status === 'running' && activeJobControllers.has(j.id));
+    if (!runningAlready) {
+      const firstToRun = jobs[0];
+      void startOrResumeVideoGenJob(firstToRun.id, { forceResumeNow: true }).catch((err) => {
+        console.error(`[NLM] Batch auto-start failed for job ${firstToRun.id}:`, err instanceof Error ? err.message : String(err));
+      });
+    }
+  }
+
+  return { batchGroupId, jobs, skippedSubjects, resumedExistingCount };
+}
+
 function registerDownloadedVideoAsLecture(item: VideoGenItemRecord, job: VideoGenJobRecord, filePath: string): LectureRow {
   const safePath = assertValidVideoPath(filePath, 'generated lecture video');
   const chapterName = `Unit ${item.unit_number ?? 1}: ${item.unit_title}`.slice(0, 120);
+  const lessonOrder = Number(item.lesson_order || item.sort_order || 0);
   const added = addLectures([
     {
       mode: job.mode,
@@ -418,6 +669,7 @@ function registerDownloadedVideoAsLecture(item: VideoGenItemRecord, job: VideoGe
       unitId: item.unit_id,
       chapterName,
       title: item.video_title,
+      lessonOrder: lessonOrder > 0 ? lessonOrder : undefined,
       filePath: safePath,
     },
   ]);
@@ -662,6 +914,7 @@ async function registerSweptStudioCard(opts: {
       chapterName,
       title: lectureTitle,
       topicSummary,
+      lessonOrder: matchedItem ? Number(matchedItem.lesson_order || matchedItem.sort_order || 0) || undefined : undefined,
       filePath: finalPath,
     },
   ]);
@@ -719,11 +972,12 @@ async function registerSweptStudioCard(opts: {
 }
 
 /**
- * Connect to NotebookLM Chrome session and sweep/download ALL finished Explainer Studio cards
- * (hovering each unread/finished card -> `⋮` -> `Download`), deduplicating by SQLite `nlm_artifact_signature`.
+ * Connect to NotebookLM Chrome session(s) and sweep/download ALL finished Explainer Studio cards
+ * across ready accounts (hover -> `⋮` -> `Download`), deduplicating by SQLite `nlm_artifact_signature`.
  */
 export async function syncReadyNotebookVideos(opts?: {
   jobId?: number;
+  accountId?: number;
   notebookUrl?: string;
   notebookName?: string;
 }): Promise<SyncReadyVideosResult> {
@@ -741,51 +995,102 @@ export async function syncReadyNotebookVideos(opts?: {
     }
     if (!detail && allJobs.length > 0) {
       const preferred =
-        allJobs.find(j => j.status === 'running' || j.status === 'rate_limited' || j.status === 'paused') ??
+        allJobs.find(j => j.status === 'running' || j.status === 'rate_limited' || j.status === 'paused' || j.status === 'queued') ??
         allJobs[0];
       detail = getVideoGenJobDetail(preferred.id);
     }
   }
 
   const notebookName = opts?.notebookName || detail?.job.notebook_name;
-  const notebookUrl = opts?.notebookUrl || detail?.job.notebook_url;
-  if (!notebookName && !notebookUrl) {
+  const explicitUrl = opts?.notebookUrl || detail?.job.notebook_url;
+  if (!notebookName && !explicitUrl) {
     throw new Error('Plan or open a subject in Video Factory first so MECHSTUDY OS knows which NotebookLM notebook to sweep.');
   }
 
-  const knownSignatures = getKnownArtifactSignatures();
-  const res = await runNotebookLmReadySweep({
-    notebookName: notebookName || 'NotebookLM Studio',
-    notebookUrl,
-    knownSignatures,
-    onNotebookUrl: (url) => {
-      if (detail && url && url !== detail.job.notebook_url) {
-        run("UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime('now') WHERE id = ?", url, detail.job.id);
-      }
-    },
-    onStatus: (msg) => {
-      if (detail) {
-        emitProgress({
-          jobId: detail.job.id,
-          status: detail.job.status,
-          stage: 'sweeping',
-          message: msg,
-          completedItems: detail.job.completed_items,
-          totalItems: detail.job.total_items,
-        });
-      }
-    },
-    onCardDownloaded: async (payload) => {
-      const freshDetail = detail ? getVideoGenJobDetail(detail.job.id) : null;
-      return registerSweptStudioCard({
-        payload,
-        job: freshDetail?.job ?? detail?.job ?? null,
-        items: freshDetail?.items ?? detail?.items ?? [],
+  const accounts = listNlmAccounts();
+  const db = getDb();
+  const targetAccounts = opts?.accountId
+    ? accounts.filter(a => a.id === Number(opts.accountId))
+    : accounts.filter(a => {
+        if (a.status === 'signed_out') return false;
+        if (a.is_primary) return true;
+        return notebookName ? Boolean(getAccountNotebookUrlInDb(db, a.id, notebookName)) : false;
       });
-    },
-  });
 
-  return res;
+  const runAccounts = targetAccounts.length > 0 ? targetAccounts : [accounts[0]].filter(Boolean);
+  const knownSignatures = getKnownArtifactSignatures();
+
+  const aggregate: SyncReadyVideosResult = {
+    notebookUrl: explicitUrl ?? null,
+    notebookTitle: notebookName ?? null,
+    scannedCards: 0,
+    readyCards: 0,
+    downloadedCount: 0,
+    importedCount: 0,
+    skippedAlreadyDownloaded: 0,
+    generatingCount: 0,
+    scheduledResetText: null,
+    importedPaths: [],
+    items: [],
+  };
+
+  for (const acc of runAccounts) {
+    const accUrl =
+      (notebookName ? getAccountNotebookUrlInDb(db, acc.id, notebookName) : null) ||
+      (acc.is_primary ? explicitUrl : null);
+    if (!accUrl && !notebookName) continue;
+
+    const res = await runNotebookLmReadySweep({
+      notebookName: notebookName || 'NotebookLM Studio',
+      notebookUrl: accUrl,
+      accountTarget: toAccountTarget(acc),
+      knownSignatures,
+      onNotebookUrl: (url) => {
+        if (url && notebookName) {
+          saveAccountNotebookUrlInDb(db, acc.id, notebookName, url);
+        }
+        if (detail && acc.is_primary && url && url !== detail.job.notebook_url) {
+          run("UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime('now') WHERE id = ?", url, detail.job.id);
+        }
+      },
+      onStatus: (msg) => {
+        if (detail) {
+          emitProgress({
+            jobId: detail.job.id,
+            accountId: acc.id,
+            accountLabel: acc.label,
+            status: detail.job.status,
+            stage: 'sweeping',
+            message: msg,
+            completedItems: detail.job.completed_items,
+            totalItems: detail.job.total_items,
+          });
+        }
+      },
+      onCardDownloaded: async (payload) => {
+        const freshDetail = detail ? getVideoGenJobDetail(detail.job.id) : null;
+        return registerSweptStudioCard({
+          payload,
+          job: freshDetail?.job ?? detail?.job ?? null,
+          items: freshDetail?.items ?? detail?.items ?? [],
+        });
+      },
+    });
+
+    aggregate.notebookUrl = aggregate.notebookUrl || res.notebookUrl;
+    aggregate.notebookTitle = aggregate.notebookTitle || res.notebookTitle;
+    aggregate.scannedCards += res.scannedCards;
+    aggregate.readyCards += res.readyCards;
+    aggregate.downloadedCount += res.downloadedCount;
+    aggregate.importedCount += res.importedCount;
+    aggregate.skippedAlreadyDownloaded += res.skippedAlreadyDownloaded;
+    aggregate.generatingCount += res.generatingCount;
+    aggregate.scheduledResetText = aggregate.scheduledResetText || res.scheduledResetText;
+    aggregate.importedPaths.push(...res.importedPaths);
+    aggregate.items.push(...res.items);
+  }
+
+  return aggregate;
 }
 
 function reconcileJobItemsAgainstExistingLectures(jobId: number): number {
@@ -829,6 +1134,328 @@ function reconcileJobItemsAgainstExistingLectures(jobId: number): number {
   return completedNow;
 }
 
+async function runSingleAccountWorker(opts: {
+  jobId: number;
+  account: NlmAccountRecord;
+  controller: AbortController;
+  outputBase: string;
+  knownSignatures: Set<string>;
+  headless?: boolean;
+  skipPreSweep?: boolean;
+  onWorkerStopped: () => { activeWorkersRemaining: number };
+}): Promise<{ hitAuthError: string | null; hitRateLimit: string | null; hitManualError: string | null }> {
+  const { jobId, account, controller, outputBase, knownSignatures } = opts;
+  const db = getDb();
+  const vfSettings = getVideoFactorySettings();
+
+  let hitAuthError: string | null = null;
+  let hitRateLimit: string | null = null;
+  let hitManualError: string | null = null;
+
+  activeWorkerAccountIds.add(account.id);
+  run(`UPDATE nlm_accounts SET status = 'busy', last_error = NULL, updated_at = datetime('now') WHERE id = ?`, account.id);
+
+  try {
+    const initialSnap = getVideoGenJobDetail(jobId);
+    if (!initialSnap) return { hitAuthError, hitRateLimit, hitManualError };
+    let accountNotebookUrl =
+      getAccountNotebookUrlInDb(db, account.id, initialSnap.job.notebook_name) ||
+      (account.is_primary ? initialSnap.job.notebook_url : null);
+
+    if (vfSettings.autoSweep && !opts.skipPreSweep && accountNotebookUrl) {
+      try {
+        await syncReadyNotebookVideos({ jobId, accountId: account.id, notebookUrl: accountNotebookUrl });
+        reconcileJobItemsAgainstExistingLectures(jobId);
+      } catch (sweepErr: any) {
+        if (sweepErr instanceof NotebookLmStepError && sweepErr.code === 'AUTH_REQUIRED') {
+          throw sweepErr;
+        }
+      }
+    }
+
+    while (!controller.signal.aborted) {
+      reconcileJobItemsAgainstExistingLectures(jobId);
+      const claimedRaw = claimNextPendingItemInDb(db, jobId, account.id);
+      if (!claimedRaw) break;
+
+      const item = mapItemRow({ ...claimedRaw, claimed_by_label: account.label });
+      const curJobSnap = getVideoGenJobDetail(jobId)?.job ?? initialSnap.job;
+
+      emitProgress({
+        jobId,
+        itemId: item.id,
+        accountId: account.id,
+        accountLabel: account.label,
+        status: 'running',
+        stage: 'generating',
+        message: `[${account.label}] Generating "${item.video_title}" (${item.sort_order}/${curJobSnap.total_items})...`,
+        completedItems: curJobSnap.completed_items,
+        totalItems: curJobSnap.total_items,
+      });
+
+      const unitFolder = `Unit_${item.unit_number ?? 1}_${sanitizePathSegment(item.unit_title, 'Unit')}`;
+      const outputDir = join(outputBase, unitFolder);
+      const outputFilename = buildGeneratedLectureFilename(item.unit_number, item.sort_order, item.video_title);
+
+      try {
+        const effectiveVisualPrompt = resolveItemVisualPrompt({
+          visual_prompt: item.visual_prompt,
+          subject_name: curJobSnap.subject_name,
+          unit_number: item.unit_number,
+          unit_title: item.unit_title,
+          video_title: item.video_title,
+          topic_titles: item.topic_titles,
+        });
+
+        accountNotebookUrl =
+          getAccountNotebookUrlInDb(db, account.id, curJobSnap.notebook_name) ||
+          accountNotebookUrl;
+
+        const res = await executeNotebookLmVideoItem({
+          notebookName: curJobSnap.notebook_name,
+          notebookUrl: accountNotebookUrl,
+          accountTarget: toAccountTarget(account),
+          chunks: curJobSnap.chunk_files,
+          videoTitle: `${String(item.sort_order).padStart(2, '0')}_${item.video_title}`,
+          outputFilename,
+          promptText: item.prompt_text,
+          visualPrompt: effectiveVisualPrompt,
+          videoFormat: vfSettings.format,
+          outputDir,
+          knownSignatures,
+          headless: opts.headless,
+          signal: controller.signal,
+          onNotebookUrl: (url) => {
+            if (url && url !== accountNotebookUrl) {
+              accountNotebookUrl = url;
+              saveAccountNotebookUrlInDb(db, account.id, curJobSnap.notebook_name, url);
+              if (account.is_primary) {
+                run("UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime('now') WHERE id = ?", url, jobId);
+              }
+            }
+          },
+          onStatus: (msg) => {
+            const latest = getVideoGenJobDetail(jobId)?.job ?? curJobSnap;
+            emitProgress({
+              jobId,
+              itemId: item.id,
+              accountId: account.id,
+              accountLabel: account.label,
+              status: 'running',
+              stage: 'studio',
+              message: msg,
+              completedItems: latest.completed_items,
+              totalItems: latest.total_items,
+            });
+          },
+          onReadyToDownload: (sig) => {
+            run(
+              `UPDATE video_gen_items
+               SET status = 'ready_to_download', nlm_artifact_signature = ?, updated_at = datetime('now')
+               WHERE id = ?`,
+              sig,
+              item.id,
+            );
+            const latest = getVideoGenJobDetail(jobId)?.job ?? curJobSnap;
+            emitProgress({
+              jobId,
+              itemId: item.id,
+              accountId: account.id,
+              accountLabel: account.label,
+              status: 'running',
+              stage: 'ready_to_download',
+              message: `[${account.label}] Video ready in Studio (${sig}) — downloading into Downloads\\video...`,
+              completedItems: latest.completed_items,
+              totalItems: latest.total_items,
+            });
+          },
+          onCardDownloaded: async (payload) => {
+            const latestDetail = getVideoGenJobDetail(jobId);
+            return registerSweptStudioCard({
+              payload,
+              job: latestDetail?.job ?? curJobSnap,
+              items: latestDetail?.items ?? [],
+            });
+          },
+          onCheckCoveredAfterSweep: () => {
+            reconcileJobItemsAgainstExistingLectures(jobId);
+            const cur = get<{ status: string }>('SELECT status FROM video_gen_items WHERE id = ?', item.id);
+            return cur?.status === 'completed';
+          },
+        });
+
+        if (res.notebookUrl) {
+          accountNotebookUrl = res.notebookUrl;
+          saveAccountNotebookUrlInDb(db, account.id, curJobSnap.notebook_name, res.notebookUrl);
+          if (account.is_primary) {
+            run("UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime('now') WHERE id = ?", res.notebookUrl, jobId);
+          }
+        }
+
+        if (res.outcome === 'covered_by_sweep') {
+          const jobAfterSweep = reconcileJobCounters(jobId)!;
+          emitProgress({
+            jobId,
+            itemId: item.id,
+            accountId: account.id,
+            accountLabel: account.label,
+            status: jobAfterSweep.status,
+            stage: 'completed_item',
+            message: `[${account.label}] Covered by swept Studio video — advancing to next topic (${jobAfterSweep.completed_items}/${jobAfterSweep.total_items}).`,
+            completedItems: jobAfterSweep.completed_items,
+            totalItems: jobAfterSweep.total_items,
+          });
+          continue;
+        }
+
+        if (!res.outputPath) {
+          throw new NotebookLmStepError('MANUAL_ASSIST', 'Video completed in Studio, wait for download failed.');
+        }
+
+        const latestJobSnap = getVideoGenJobDetail(jobId)?.job ?? curJobSnap;
+        const lecture = registerDownloadedVideoAsLecture(item, latestJobSnap, res.outputPath);
+
+        if (res.artifactSignature) {
+          knownSignatures.add(res.artifactSignature);
+          recordDownloadedArtifactSignature({
+            notebookUrl: accountNotebookUrl || '',
+            signature: res.artifactSignature,
+            title: res.artifactTitle || item.video_title,
+            duration: res.artifactDuration || '',
+            filePath: res.outputPath,
+            lectureId: lecture.id,
+            jobItemId: item.id,
+          });
+        }
+
+        run(
+          `UPDATE video_gen_items
+           SET status = 'completed',
+               output_path = ?,
+               lecture_id = ?,
+               generated_by_account_id = ?,
+               nlm_artifact_signature = COALESCE(?, nlm_artifact_signature),
+               error_message = NULL,
+               updated_at = datetime('now')
+           WHERE id = ?`,
+          res.outputPath,
+          lecture.id,
+          account.id,
+          res.artifactSignature ?? null,
+          item.id,
+        );
+
+        const jobAfterItem = reconcileJobCounters(jobId)!;
+        emitProgress({
+          jobId,
+          itemId: item.id,
+          accountId: account.id,
+          accountLabel: account.label,
+          status: jobAfterItem.status,
+          stage: 'completed_item',
+          message: `[${account.label}] Completed & imported "${item.video_title}" (${jobAfterItem.completed_items}/${jobAfterItem.total_items})`,
+          completedItems: jobAfterItem.completed_items,
+          totalItems: jobAfterItem.total_items,
+        });
+      } catch (err: any) {
+        const errMsg = err?.message || String(err);
+        const code = err instanceof NotebookLmStepError
+          ? err.code
+          : detectNotebookLmQuotaError(errMsg)
+          ? 'RATE_LIMITED'
+          : 'MANUAL_ASSIST';
+
+        if (code === 'ABORTED') {
+          releaseClaimedItemIfNotReadyInDb(db, item.id, null);
+          break;
+        }
+
+        if (code === 'RATE_LIMITED') {
+          const parsedReset = parseNotebookLmResetTime(errMsg, curJobSnap.cooldown_hours || 5);
+          markAccountRateLimitedAndReleaseItemInDb(db, {
+            accountId: account.id,
+            retryAfterIso: parsedReset.retryAfterIso,
+            errorMessage: errMsg,
+            itemId: item.id,
+          });
+          hitRateLimit = errMsg;
+          const { activeWorkersRemaining } = opts.onWorkerStopped();
+          const snap = getVideoGenJobDetail(jobId)?.job ?? curJobSnap;
+          if (activeWorkersRemaining > 0) {
+            emitProgress({
+              jobId,
+              itemId: item.id,
+              accountId: account.id,
+              accountLabel: account.label,
+              status: 'running',
+              stage: 'account_rate_limited',
+              message: `${account.label} hit quota (resets ${parsedReset.displayLabel}) — failing over to ${activeWorkersRemaining} active account(s)!`,
+              completedItems: snap.completed_items,
+              totalItems: snap.total_items,
+              retryAfter: parsedReset.retryAfterIso,
+            });
+          }
+          return { hitAuthError, hitRateLimit, hitManualError };
+        }
+
+        if (code === 'AUTH_REQUIRED') {
+          releaseClaimedItemIfNotReadyInDb(db, item.id, errMsg);
+          run(
+            `UPDATE nlm_accounts SET status = 'signed_out', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
+            errMsg,
+            account.id,
+          );
+          hitAuthError = errMsg;
+          opts.onWorkerStopped();
+          return { hitAuthError, hitRateLimit, hitManualError };
+        }
+
+        releaseClaimedItemIfNotReadyInDb(db, item.id, errMsg);
+        hitManualError = errMsg;
+        opts.onWorkerStopped();
+        return { hitAuthError, hitRateLimit, hitManualError };
+      }
+    }
+
+    opts.onWorkerStopped();
+    return { hitAuthError, hitRateLimit, hitManualError };
+  } catch (outerErr: any) {
+    const errMsg = outerErr?.message || String(outerErr);
+    if (outerErr instanceof NotebookLmStepError && outerErr.code === 'AUTH_REQUIRED') {
+      run(
+        `UPDATE nlm_accounts SET status = 'signed_out', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
+        errMsg,
+        account.id,
+      );
+      hitAuthError = errMsg;
+    } else {
+      hitManualError = errMsg;
+    }
+    opts.onWorkerStopped();
+    return { hitAuthError, hitRateLimit, hitManualError };
+  } finally {
+    activeWorkerAccountIds.delete(account.id);
+    const curAcc = get<{ status: string }>('SELECT status FROM nlm_accounts WHERE id = ?', account.id);
+    if (curAcc?.status === 'busy') {
+      run(`UPDATE nlm_accounts SET status = 'ready', updated_at = datetime('now') WHERE id = ?`, account.id);
+    }
+  }
+}
+
+async function triggerNextQueuedBatchJob(batchGroupId: string | null | undefined): Promise<void> {
+  if (!batchGroupId) return;
+  const nextQueued = get<{ id: number }>(
+    `SELECT id FROM video_gen_jobs
+     WHERE batch_group_id = ? AND status = 'queued'
+     ORDER BY id ASC LIMIT 1`,
+    batchGroupId,
+  );
+  if (!nextQueued) return;
+  void startOrResumeVideoGenJob(Number(nextQueued.id), { forceResumeNow: true }).catch((err) => {
+    console.error(`[NLM] Failed advancing batch to job ${nextQueued.id}:`, err instanceof Error ? err.message : String(err));
+  });
+}
+
 export async function startOrResumeVideoGenJob(
   jobId: number,
   opts?: { forceResumeNow?: boolean; headless?: boolean; skipPreSweep?: boolean },
@@ -840,12 +1467,62 @@ export async function startOrResumeVideoGenJob(
     return detail;
   }
 
+  let accounts = listNlmAccounts();
+  let readyAccounts = accounts.filter(a => a.status === 'ready');
+
+  if (readyAccounts.length === 0) {
+    // Live-check any signed_out accounts in case user finished logging into Chrome just now
+    for (const acc of accounts.filter(a => a.status === 'signed_out')) {
+      const checked = await checkNlmAccountAuth(acc.id).catch(() => acc);
+      if (checked.status === 'ready') {
+        readyAccounts.push(checked);
+      }
+    }
+  }
+
+  if (readyAccounts.length === 0 && opts?.forceResumeNow) {
+    const rateLimited = accounts.filter(a => a.status === 'rate_limited');
+    if (rateLimited.length > 0) {
+      run(`UPDATE nlm_accounts SET status = 'ready', retry_after_ts = NULL, updated_at = datetime('now') WHERE status = 'rate_limited'`);
+      accounts = listNlmAccounts();
+      readyAccounts = accounts.filter(a => a.status === 'ready');
+    }
+  }
+
   if (
     !opts?.forceResumeNow &&
     detail.job.status === 'rate_limited' &&
-    !isRetryDue(detail.job.retry_after)
+    !isRetryDue(detail.job.retry_after) &&
+    readyAccounts.length === 0
   ) {
     return detail;
+  }
+
+  if (readyAccounts.length === 0) {
+    const rateLimited = accounts.filter(a => a.status === 'rate_limited');
+    if (rateLimited.length > 0) {
+      const earliestIso = getEarliestAccountRetryAfterInDb(getDb()) ?? detail.job.retry_after;
+      run(
+        `UPDATE video_gen_jobs SET status = 'rate_limited', retry_after = ?, updated_at = datetime('now') WHERE id = ?`,
+        earliestIso,
+        jobId,
+      );
+      return getVideoGenJobDetail(jobId)!;
+    }
+
+    const msg = 'Google NotebookLM sign-in required. Open Settings -> Video Factory or click Sign In to connect at least one Chrome/Edge Google account.';
+    run(`UPDATE video_gen_jobs SET status = 'paused', last_error = ?, updated_at = datetime('now') WHERE id = ?`, msg, jobId);
+    const snap = getVideoGenJobDetail(jobId)!;
+    emitProgress({
+      jobId,
+      status: 'paused',
+      stage: 'auth_required',
+      message: msg,
+      completedItems: snap.job.completed_items,
+      totalItems: snap.job.total_items,
+      manualAssistRequired: false,
+    });
+    return snap;
   }
 
   const controller = new AbortController();
@@ -853,6 +1530,13 @@ export async function startOrResumeVideoGenJob(
 
   run(
     `UPDATE video_gen_jobs SET status = 'running', retry_after = NULL, last_error = NULL, updated_at = datetime('now') WHERE id = ?`,
+    jobId,
+  );
+  // Restore any non-ready_to_download interrupted items back to pending cleanly
+  run(
+    `UPDATE video_gen_items
+     SET status = 'pending', claimed_by_account_id = NULL, updated_at = datetime('now')
+     WHERE job_id = ? AND status IN ('rate_limited', 'generating')`,
     jobId,
   );
 
@@ -868,317 +1552,132 @@ export async function startOrResumeVideoGenJob(
     sanitizePathSegment(detail.job.subject_name, `subject_${detail.job.subject_id || jobId}`),
   );
 
-  // First reconcile any items already covered by downloaded lectures on disk
   reconcileJobItemsAgainstExistingLectures(jobId);
 
   const refreshed = getVideoGenJobDetail(jobId)!;
+  const accountLabels = readyAccounts.map(a => a.label).join(' + ');
   emitProgress({
     jobId,
     status: 'running',
     stage: 'starting',
-    message: `Starting NotebookLM Video Factory for ${refreshed.job.subject_name}...`,
+    message: `Starting ${readyAccounts.length} parallel NotebookLM worker(s) (${accountLabels}) for ${refreshed.job.subject_name}...`,
     completedItems: refreshed.job.completed_items,
     totalItems: refreshed.job.total_items,
   });
 
   try {
-    const vfSettings = getVideoFactorySettings();
-    let notebookUrl = refreshed.job.notebook_url;
-
-    // Best-effort pre-run sweep so any finished Studio videos download & advance the queue immediately
-    if (vfSettings.autoSweep && !opts?.skipPreSweep && notebookUrl) {
-      try {
-        await syncReadyNotebookVideos({ jobId });
-        reconcileJobItemsAgainstExistingLectures(jobId);
-      } catch (sweepErr: any) {
-        if (sweepErr instanceof NotebookLmStepError && sweepErr.code === 'AUTH_REQUIRED') {
-          throw sweepErr;
-        }
-        // Ignore transient sweep errors (e.g. notebook not yet created) so normal loop proceeds cleanly
-      }
-    }
-
-    const itemsAfterSweep = getVideoGenJobDetail(jobId)!.items;
     const knownSignatures = getKnownArtifactSignatures();
-
-    for (const item of itemsAfterSweep) {
-      if (controller.signal.aborted) break;
-
-      // Re-fetch current item status because pre-sweeps/callbacks may have completed it cleanly
-      const latestItemRow = get<any>('SELECT * FROM video_gen_items WHERE id = ?', item.id);
-      if (!latestItemRow) continue;
-      const latestItem = mapItemRow(latestItemRow);
-      if (latestItem.status === 'completed') continue;
-
-      reconcileJobItemsAgainstExistingLectures(jobId);
-      const afterDiskReconcile = get<{ status: string }>('SELECT status FROM video_gen_items WHERE id = ?', item.id);
-      if (afterDiskReconcile?.status === 'completed') continue;
-
-      run(
-        `UPDATE video_gen_items SET status = 'generating', attempts = attempts + 1, error_message = NULL, updated_at = datetime('now') WHERE id = ?`,
-        item.id,
-      );
-
-      emitProgress({
-        jobId,
-        itemId: item.id,
-        status: 'running',
-        stage: 'generating',
-        message: `Generating "${item.video_title}" (${item.sort_order}/${refreshed.job.total_items})...`,
-        completedItems: getVideoGenJobDetail(jobId)?.job.completed_items ?? refreshed.job.completed_items,
-        totalItems: refreshed.job.total_items,
-      });
-
-      const unitFolder = `Unit_${item.unit_number ?? 1}_${sanitizePathSegment(item.unit_title, 'Unit')}`;
-      const outputDir = join(outputBase, unitFolder);
-      const outputFilename = buildGeneratedLectureFilename(item.unit_number, item.sort_order, item.video_title);
-
-      try {
-        const effectiveVisualPrompt = resolveItemVisualPrompt({
-          visual_prompt: item.visual_prompt,
-          subject_name: refreshed.job.subject_name,
-          unit_number: item.unit_number,
-          unit_title: item.unit_title,
-          video_title: item.video_title,
-          topic_titles: item.topic_titles,
-        });
-        const res = await executeNotebookLmVideoItem({
-          notebookName: refreshed.job.notebook_name,
-          notebookUrl,
-          chunks: refreshed.job.chunk_files,
-          videoTitle: `${String(item.sort_order).padStart(2, '0')}_${item.video_title}`,
-          outputFilename,
-          promptText: item.prompt_text,
-          visualPrompt: effectiveVisualPrompt,
-          videoFormat: vfSettings.format,
-          outputDir,
+    let activeWorkersRemaining = readyAccounts.length;
+    const workerResults = await Promise.all(
+      readyAccounts.map((acc) =>
+        runSingleAccountWorker({
+          jobId,
+          account: acc,
+          controller,
+          outputBase,
           knownSignatures,
           headless: opts?.headless,
-          signal: controller.signal,
-          onNotebookUrl: (url) => {
-            if (url && url !== notebookUrl) {
-              notebookUrl = url;
-              run("UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime('now') WHERE id = ?", url, jobId);
-            }
+          skipPreSweep: opts?.skipPreSweep,
+          onWorkerStopped: () => {
+            activeWorkersRemaining = Math.max(0, activeWorkersRemaining - 1);
+            return { activeWorkersRemaining };
           },
-          onStatus: (msg) => {
-            emitProgress({
-              jobId,
-              itemId: item.id,
-              status: 'running',
-              stage: 'studio',
-              message: msg,
-              completedItems: getVideoGenJobDetail(jobId)?.job.completed_items ?? refreshed.job.completed_items,
-              totalItems: refreshed.job.total_items,
-            });
-          },
-          onReadyToDownload: (sig) => {
-            run(
-              `UPDATE video_gen_items
-               SET status = 'ready_to_download', nlm_artifact_signature = ?, updated_at = datetime('now')
-               WHERE id = ?`,
-              sig,
-              item.id,
-            );
-            emitProgress({
-              jobId,
-              itemId: item.id,
-              status: 'running',
-              stage: 'ready_to_download',
-              message: `Video ready in Studio (${sig}) — downloading into Downloads\\video...`,
-              completedItems: getVideoGenJobDetail(jobId)?.job.completed_items ?? refreshed.job.completed_items,
-              totalItems: refreshed.job.total_items,
-            });
-          },
-          onCardDownloaded: async (payload) => {
-            const latestDetail = getVideoGenJobDetail(jobId);
-            return registerSweptStudioCard({
-              payload,
-              job: latestDetail?.job ?? refreshed.job,
-              items: latestDetail?.items ?? itemsAfterSweep,
-            });
-          },
-          onCheckCoveredAfterSweep: () => {
-            reconcileJobItemsAgainstExistingLectures(jobId);
-            const cur = get<{ status: string }>('SELECT status FROM video_gen_items WHERE id = ?', item.id);
-            return cur?.status === 'completed';
-          },
-        });
-
-        notebookUrl = res.notebookUrl || notebookUrl;
-        if (notebookUrl) {
-          run('UPDATE video_gen_jobs SET notebook_url = ?, updated_at = datetime(\'now\') WHERE id = ?', notebookUrl, jobId);
-        }
-
-        if (res.outcome === 'covered_by_sweep') {
-          const jobAfterSweep = reconcileJobCounters(jobId)!;
-          emitProgress({
-            jobId,
-            itemId: item.id,
-            status: jobAfterSweep.status,
-            stage: 'completed_item',
-            message: `Covered by swept Studio video — advancing to next topic (${jobAfterSweep.completed_items}/${jobAfterSweep.total_items}).`,
-            completedItems: jobAfterSweep.completed_items,
-            totalItems: jobAfterSweep.total_items,
-          });
-          continue;
-        }
-
-        if (!res.outputPath) {
-          throw new NotebookLmStepError('MANUAL_ASSIST', 'Video completed in Studio, wait for download failed.');
-        }
-
-        const latestJobSnap = getVideoGenJobDetail(jobId)?.job ?? refreshed.job;
-        const lecture = registerDownloadedVideoAsLecture(item, latestJobSnap, res.outputPath);
-
-        if (res.artifactSignature) {
-          knownSignatures.add(res.artifactSignature);
-          recordDownloadedArtifactSignature({
-            notebookUrl: notebookUrl || '',
-            signature: res.artifactSignature,
-            title: res.artifactTitle || item.video_title,
-            duration: res.artifactDuration || '',
-            filePath: res.outputPath,
-            lectureId: lecture.id,
-            jobItemId: item.id,
-          });
-        }
-
-        run(
-          `UPDATE video_gen_items
-           SET status = 'completed', output_path = ?, lecture_id = ?, nlm_artifact_signature = COALESCE(?, nlm_artifact_signature),
-               error_message = NULL, updated_at = datetime('now')
-           WHERE id = ?`,
-          res.outputPath,
-          lecture.id,
-          res.artifactSignature ?? null,
-          item.id,
-        );
-
-        const jobAfterItem = reconcileJobCounters(jobId)!;
-        emitProgress({
-          jobId,
-          itemId: item.id,
-          status: jobAfterItem.status,
-          stage: 'completed_item',
-          message: `Completed & imported "${item.video_title}" (${jobAfterItem.completed_items}/${jobAfterItem.total_items})`,
-          completedItems: jobAfterItem.completed_items,
-          totalItems: jobAfterItem.total_items,
-        });
-      } catch (err: any) {
-        const errMsg = err?.message || String(err);
-        const code = err instanceof NotebookLmStepError
-          ? err.code
-          : detectNotebookLmQuotaError(errMsg)
-          ? 'RATE_LIMITED'
-          : 'MANUAL_ASSIST';
-
-        // Preserve 'ready_to_download' state strictly — NEVER revert a generated video back to 'pending'!
-        const currentRow = get<{ status: string }>('SELECT status FROM video_gen_items WHERE id = ?', item.id);
-        const alreadyGenerated = currentRow?.status === 'ready_to_download';
-
-        if (code === 'ABORTED') {
-          if (!alreadyGenerated) {
-            run(`UPDATE video_gen_items SET status = 'pending', updated_at = datetime('now') WHERE id = ?`, item.id);
-          }
-          run(`UPDATE video_gen_jobs SET status = 'paused', updated_at = datetime('now') WHERE id = ?`, jobId);
-          break;
-        }
-
-        if (code === 'RATE_LIMITED') {
-          const parsedReset = parseNotebookLmResetTime(errMsg, refreshed.job.cooldown_hours || 5);
-          if (!alreadyGenerated) {
-            run(
-              `UPDATE video_gen_items SET status = 'rate_limited', error_message = ?, updated_at = datetime('now') WHERE id = ?`,
-              errMsg,
-              item.id,
-            );
-          } else {
-            run(
-              `UPDATE video_gen_items SET error_message = ?, updated_at = datetime('now') WHERE id = ?`,
-              errMsg,
-              item.id,
-            );
-          }
-          run(
-            `UPDATE video_gen_jobs SET status = 'rate_limited', retry_after = ?, last_error = ?, updated_at = datetime('now') WHERE id = ?`,
-            parsedReset.retryAfterIso,
-            errMsg,
-            jobId,
-          );
-
-          try {
-            if (Notification.isSupported()) {
-              new Notification({
-                title: 'MECHSTUDY OS — NotebookLM Cooldown',
-                body: `Video quota paused for ${refreshed.job.subject_name} (${errMsg}). Auto-sweep & resume scheduled at ${parsedReset.displayLabel}.`,
-              }).show();
-            }
-          } catch {
-            // ignore notification errors in headless tests
-          }
-
-          const latest = getVideoGenJobDetail(jobId)!;
-          emitProgress({
-            jobId,
-            itemId: item.id,
-            status: 'rate_limited',
-            stage: 'rate_limited',
-            message: `${errMsg} — auto-sweep & resume at ${parsedReset.displayLabel} (or click Resume Now).`,
-            completedItems: latest.job.completed_items,
-            totalItems: latest.job.total_items,
-            retryAfter: parsedReset.retryAfterIso,
-          });
-          return latest;
-        }
-
-        // AUTH_REQUIRED or MANUAL_ASSIST: pause cleanly without losing 'ready_to_download' progress
-        if (!alreadyGenerated) {
-          run(
-            `UPDATE video_gen_items SET status = 'pending', error_message = ?, updated_at = datetime('now') WHERE id = ?`,
-            errMsg,
-            item.id,
-          );
-        } else {
-          run(
-            `UPDATE video_gen_items SET error_message = ?, updated_at = datetime('now') WHERE id = ?`,
-            errMsg,
-            item.id,
-          );
-        }
-        run(
-          `UPDATE video_gen_jobs SET status = 'paused', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
-          errMsg,
-          jobId,
-        );
-        const latest = getVideoGenJobDetail(jobId)!;
-        emitProgress({
-          jobId,
-          itemId: item.id,
-          status: 'paused',
-          stage: code === 'AUTH_REQUIRED' ? 'auth_required' : 'manual_assist',
-          message: errMsg,
-          completedItems: latest.job.completed_items,
-          totalItems: latest.job.total_items,
-          manualAssistRequired: code === 'MANUAL_ASSIST',
-        });
-        return latest;
-      }
-    }
+        }),
+      ),
+    );
 
     const doneJob = reconcileJobCounters(jobId)!;
+
+    if (controller.signal.aborted) {
+      run(`UPDATE video_gen_jobs SET status = 'paused', updated_at = datetime('now') WHERE id = ?`, jobId);
+      const finalSnap = getVideoGenJobDetail(jobId)!;
+      emitProgress({
+        jobId,
+        status: finalSnap.job.status,
+        stage: 'done',
+        message: `Queue paused (${finalSnap.job.completed_items}/${finalSnap.job.total_items} completed).`,
+        completedItems: finalSnap.job.completed_items,
+        totalItems: finalSnap.job.total_items,
+      });
+      return finalSnap;
+    }
+
+    if (doneJob.status === 'completed') {
+      emitProgress({
+        jobId,
+        status: 'completed',
+        stage: 'done',
+        message: `All ${doneJob.total_items} lecture videos generated and imported for ${doneJob.subject_name}!`,
+        completedItems: doneJob.completed_items,
+        totalItems: doneJob.total_items,
+      });
+      if (doneJob.batch_group_id) {
+        await triggerNextQueuedBatchJob(doneJob.batch_group_id);
+      }
+      return getVideoGenJobDetail(jobId)!;
+    }
+
+    // Some items remain incomplete
+    const postAccounts = listNlmAccounts();
+    const rateLimitedAccounts = postAccounts.filter(a => a.status === 'rate_limited');
+    const anyReadyLeft = postAccounts.some(a => a.status === 'ready');
+    const firstManual = workerResults.find(r => r.hitManualError)?.hitManualError ?? null;
+    const firstAuth = workerResults.find(r => r.hitAuthError)?.hitAuthError ?? null;
+    const firstRate = workerResults.find(r => r.hitRateLimit)?.hitRateLimit ?? null;
+
+    if (!anyReadyLeft && rateLimitedAccounts.length > 0 && !firstManual) {
+      const earliestIso =
+        getEarliestAccountRetryAfterInDb(getDb()) ??
+        parseNotebookLmResetTime(firstRate || '', doneJob.cooldown_hours || 5).retryAfterIso;
+      const msg = firstRate || 'All NotebookLM accounts reached quota limit.';
+      run(
+        `UPDATE video_gen_jobs SET status = 'rate_limited', retry_after = ?, last_error = ?, updated_at = datetime('now') WHERE id = ?`,
+        earliestIso,
+        msg,
+        jobId,
+      );
+      const parsedDisplay = parseNotebookLmResetTime(msg, doneJob.cooldown_hours || 5);
+      try {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: 'MECHSTUDY OS — NotebookLM Cooldown',
+            body: `All Google accounts reached quota for ${doneJob.subject_name}. Auto-resume scheduled at ${parsedDisplay.displayLabel}.`,
+          }).show();
+        }
+      } catch {
+        // ignore notification errors in headless tests
+      }
+
+      const latest = getVideoGenJobDetail(jobId)!;
+      emitProgress({
+        jobId,
+        status: 'rate_limited',
+        stage: 'rate_limited',
+        message: `${msg} — auto-sweep & resume at ${parsedDisplay.displayLabel} (or add another Google account).`,
+        completedItems: latest.job.completed_items,
+        totalItems: latest.job.total_items,
+        retryAfter: earliestIso,
+      });
+      return latest;
+    }
+
+    const pauseReason = firstManual || firstAuth || firstRate || 'Queue paused before completion.';
+    run(
+      `UPDATE video_gen_jobs SET status = 'paused', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
+      pauseReason,
+      jobId,
+    );
+    const finalSnap = getVideoGenJobDetail(jobId)!;
     emitProgress({
       jobId,
-      status: doneJob.status,
-      stage: 'done',
-      message:
-        doneJob.status === 'completed'
-          ? `All ${doneJob.total_items} lecture videos generated and imported for ${doneJob.subject_name}!`
-          : `Queue paused (${doneJob.completed_items}/${doneJob.total_items} completed).`,
-      completedItems: doneJob.completed_items,
-      totalItems: doneJob.total_items,
+      status: 'paused',
+      stage: firstAuth && !firstManual ? 'auth_required' : firstManual ? 'manual_assist' : 'done',
+      message: pauseReason,
+      completedItems: finalSnap.job.completed_items,
+      totalItems: finalSnap.job.total_items,
+      manualAssistRequired: Boolean(firstManual),
     });
-    return getVideoGenJobDetail(jobId)!;
+    return finalSnap;
   } finally {
     activeJobControllers.delete(jobId);
   }
@@ -1188,7 +1687,7 @@ export function pauseVideoGenJob(jobId: number): VideoGenJobDetail | null {
   const controller = activeJobControllers.get(jobId);
   if (controller) controller.abort();
   run(
-    `UPDATE video_gen_jobs SET status = 'paused', updated_at = datetime('now') WHERE id = ? AND status IN ('running', 'rate_limited', 'planning')`,
+    `UPDATE video_gen_jobs SET status = 'paused', updated_at = datetime('now') WHERE id = ? AND status IN ('running', 'rate_limited', 'planning', 'queued')`,
     jobId,
   );
   return getVideoGenJobDetail(jobId);
@@ -1260,7 +1759,8 @@ export function getSubjectStudyRoadmap(subjectId: number, mode: 'RTU' | 'GATE' =
 }
 
 /**
- * Check all `rate_limited` jobs in SQLite and automatically resume any job whose cooldown expired.
+ * Check `nlm_accounts` cooldowns, resume any `rate_limited` jobs when an account recovers,
+ * and automatically start the next `'queued'` batch job when nothing is running.
  * Invoked every 60 seconds while MECHSTUDY OS stays open.
  */
 export async function checkDueVideoFactoryJobs(): Promise<number[]> {
@@ -1269,28 +1769,45 @@ export async function checkDueVideoFactoryJobs(): Promise<number[]> {
   const resumed: number[] = [];
 
   try {
+    const accounts = listNlmAccounts();
+    const hasReadyAccount = accounts.some(a => a.status === 'ready');
+
     const dueCandidates = all<{ id: number; retry_after: string | null }>(
-      `SELECT id, retry_after FROM video_gen_jobs WHERE status = 'rate_limited'`,
+      `SELECT id, retry_after FROM video_gen_jobs WHERE status = 'rate_limited' ORDER BY id ASC`,
     );
 
-    const readyIds = dueCandidates.filter(j => isRetryDue(j.retry_after)).map(j => Number(j.id));
-    if (readyIds.length === 0) return [];
+    const readyIds = dueCandidates
+      .filter(j => hasReadyAccount || isRetryDue(j.retry_after))
+      .map(j => Number(j.id));
 
-    const auth = await checkNotebookLmAuthStatus();
-    if (!auth.signedIn) return [];
+    if (readyIds.length > 0) {
+      for (const id of readyIds) {
+        resumed.push(id);
+        await syncReadyNotebookVideos({ jobId: id }).catch(() => {});
+        await startOrResumeVideoGenJob(id, { headless: true, skipPreSweep: true }).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[NLM] Auto-resume failed for job ${id}: ${msg}`);
+          run(
+            `UPDATE video_gen_jobs SET status = 'paused', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
+            msg,
+            id,
+          );
+        });
+      }
+      return resumed;
+    }
 
-    for (const id of readyIds) {
-      resumed.push(id);
-      await syncReadyNotebookVideos({ jobId: id }).catch(() => {});
-      await startOrResumeVideoGenJob(id, { headless: true, skipPreSweep: true }).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`[NLM] Auto-resume failed for job ${id}: ${msg}`);
-        run(
-          `UPDATE video_gen_jobs SET status = 'paused', last_error = ?, updated_at = datetime('now') WHERE id = ?`,
-          msg,
-          id,
-        );
-      });
+    if (activeJobControllers.size === 0 && hasReadyAccount) {
+      const nextQueued = get<{ id: number }>(
+        `SELECT id FROM video_gen_jobs WHERE status = 'queued' ORDER BY id ASC LIMIT 1`,
+      );
+      if (nextQueued) {
+        resumed.push(Number(nextQueued.id));
+        await startOrResumeVideoGenJob(Number(nextQueued.id), { headless: true }).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[NLM] Queued batch auto-start failed for job ${nextQueued.id}: ${msg}`);
+        });
+      }
     }
   } finally {
     schedulerRunning = false;
@@ -1316,12 +1833,30 @@ export function stopVideoFactoryScheduler(): void {
     controller.abort();
   }
   activeJobControllers.clear();
+  activeWorkerAccountIds.clear();
 }
 
 export async function getNotebookLmAuthStatus(): Promise<NotebookLmAuthStatus> {
-  return checkNotebookLmAuthStatus();
+  const accounts = listNlmAccounts();
+  const primary = accounts.find(a => a.is_primary) ?? accounts[0];
+  const primaryStatus = await checkNotebookLmAuthStatus(primary ? toAccountTarget(primary) : undefined);
+
+  if (primaryStatus.signedIn && primary && primary.status === 'signed_out') {
+    run(`UPDATE nlm_accounts SET status = 'ready', updated_at = datetime('now') WHERE id = ?`, primary.id);
+  }
+
+  const readyAccounts = listNlmAccounts().filter(a => a.status === 'ready' || a.status === 'busy');
+  if (readyAccounts.length > 0 && !primaryStatus.signedIn) {
+    return {
+      ...primaryStatus,
+      signedIn: true,
+      note: `${readyAccounts.length} Google account(s) ready (${readyAccounts.map(a => a.label).join(', ')}).`,
+    };
+  }
+  return primaryStatus;
 }
 
 export async function openNotebookLmSignIn(): Promise<NotebookLmAuthStatus> {
-  return openNotebookLmLoginWindow();
+  const acc = await openNlmAccountSignIn();
+  return checkNotebookLmAuthStatus(toAccountTarget(acc));
 }

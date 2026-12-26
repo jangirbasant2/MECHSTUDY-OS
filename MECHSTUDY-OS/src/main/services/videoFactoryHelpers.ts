@@ -4,6 +4,7 @@ import type {
   LectureRow,
   SubjectRoadmapStep,
   VideoFactoryFormat,
+  VideoFactoryPacingMode,
   VideoFactorySettings,
   VideoGenItemRecord,
   VideoGenJobRecord,
@@ -18,6 +19,7 @@ export interface PlannerUnitInput {
 
 export interface RawVideoPlanItem {
   unitNumber: number;
+  lessonOrder?: number;
   videoTitle: string;
   topicTitles: string[];
   chunkIndex?: number;
@@ -28,6 +30,7 @@ export interface RawVideoPlanItem {
 
 export interface PlannedVideoItem {
   sortOrder: number;
+  lessonOrder: number;
   unitId: number;
   unitNumber: number;
   unitTitle: string;
@@ -58,19 +61,6 @@ export function computeRetryAfterIso(cooldownHours = 5, now = new Date()): strin
     : 5;
   const targetMs = now.getTime() + safeHours * 3600 * 1000;
   return new Date(targetMs).toISOString();
-}
-
-/** Return true once the stored `retryAfter` timestamp has elapsed. */
-export function isRetryDue(retryAfterIso: string | null | undefined, now = new Date()): boolean {
-  if (!retryAfterIso || !String(retryAfterIso).trim()) return false;
-  const raw = String(retryAfterIso).trim();
-  const parsed = Date.parse(
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
-      ? `${raw.replace(' ', 'T')}Z`
-      : raw,
-  );
-  if (Number.isNaN(parsed)) return false;
-  return parsed <= now.getTime();
 }
 
 /** Detect whether a NotebookLM message or banner indicates video quota / rate limit exhaustion. */
@@ -250,7 +240,8 @@ function pickBestPyq(
 
 /**
  * Validate raw planned items and deterministically fill in any omitted syllabus topics
- * so 100% of every unit's syllabus topics are represented in the video queue.
+ * so 100% of every unit's syllabus topics are represented in strict pedagogical `lessonOrder`.
+ * In `'sprint'` pacingMode (default), limits each unit to 2–3 consolidated Explainer videos.
  */
 export function normalizeVideoPlanItems(opts: {
   rawItems: RawVideoPlanItem[];
@@ -260,35 +251,46 @@ export function normalizeVideoPlanItems(opts: {
   subjectName: string;
   mode: 'RTU' | 'GATE';
   chunkCount: number;
+  pacingMode?: VideoFactoryPacingMode;
 }): PlannedVideoItem[] {
   const { rawItems, units, pyqsByUnit, fallbackPyqs, subjectName, mode, chunkCount } = opts;
+  const pacingMode: VideoFactoryPacingMode = opts.pacingMode === 'deep' ? 'deep' : 'sprint';
   const maxChunkIdx = Math.max(0, chunkCount - 1);
   const unitByNum = new Map<number, PlannerUnitInput>();
   for (const u of units) unitByNum.set(u.unitNumber, u);
 
-  const planned: PlannedVideoItem[] = [];
+  interface DraftPlanned extends PlannedVideoItem {
+    _earliestTopicIdx: number;
+    _rawOrder: number;
+  }
+
+  const drafts: DraftPlanned[] = [];
   const coveredTopicIdsByUnit = new Map<number, Set<number>>();
 
   for (const u of units) {
     coveredTopicIdsByUnit.set(u.unitNumber, new Set<number>());
   }
 
-  for (const raw of rawItems) {
+  for (let rawIdx = 0; rawIdx < rawItems.length; rawIdx++) {
+    const raw = rawItems[rawIdx];
     const u = unitByNum.get(Number(raw.unitNumber));
     if (!u) continue;
 
     const coveredSet = coveredTopicIdsByUnit.get(u.unitNumber)!;
     const matchedTopicIds: number[] = [];
     const matchedTopicTitles: string[] = [];
+    let earliestTopicIdx = Number.MAX_SAFE_INTEGER;
 
     for (const requestedTitle of raw.topicTitles || []) {
       const reqNorm = norm(requestedTitle);
       if (!reqNorm) continue;
-      const found = u.topics.find(t => {
+      const foundIdx = u.topics.findIndex(t => {
         const tn = norm(t.title);
         return tn === reqNorm || tn.includes(reqNorm) || reqNorm.includes(tn);
       });
+      const found = foundIdx >= 0 ? u.topics[foundIdx] : undefined;
       if (found) {
+        if (foundIdx < earliestTopicIdx) earliestTopicIdx = foundIdx;
         if (!matchedTopicIds.includes(found.id)) {
           matchedTopicIds.push(found.id);
           matchedTopicTitles.push(found.title);
@@ -300,6 +302,9 @@ export function normalizeVideoPlanItems(opts: {
     }
 
     if (matchedTopicTitles.length === 0) continue;
+    if (earliestTopicIdx === Number.MAX_SAFE_INTEGER) {
+      earliestTopicIdx = 500 + rawIdx;
+    }
 
     const pyqRef =
       (raw.pyqHint && raw.pyqHint.trim()) ||
@@ -315,6 +320,10 @@ export function normalizeVideoPlanItems(opts: {
       ),
     );
 
+    const rawOrder =
+      raw.lessonOrder != null && Number.isFinite(Number(raw.lessonOrder)) && Number(raw.lessonOrder) > 0
+        ? Number(raw.lessonOrder)
+        : rawIdx + 1;
     const videoTitle = String(raw.videoTitle || '').trim() || `Unit ${u.unitNumber}: ${matchedTopicTitles[0]}`;
     const promptText = buildMandatoryVideoPrompt({
       subjectName,
@@ -335,8 +344,9 @@ export function normalizeVideoPlanItems(opts: {
       customVisualHint: raw.visualPrompt,
     });
 
-    planned.push({
-      sortOrder: planned.length + 1,
+    drafts.push({
+      sortOrder: drafts.length + 1,
+      lessonOrder: rawOrder,
       unitId: u.unitId,
       unitNumber: u.unitNumber,
       unitTitle: u.unitTitle,
@@ -347,21 +357,26 @@ export function normalizeVideoPlanItems(opts: {
       visualPrompt,
       pyqReference: pyqRef,
       chunkIndex: safeChunkIdx,
+      _earliestTopicIdx: earliestTopicIdx,
+      _rawOrder: rawOrder,
     });
   }
 
   // Deterministic coverage guarantee: ensure EVERY topic across EVERY unit has a video
   for (const u of units) {
     const covered = coveredTopicIdsByUnit.get(u.unitNumber)!;
-    const uncovered = u.topics.filter(t => !covered.has(t.id));
+    const uncoveredWithIdx = u.topics
+      .map((t, idx) => ({ ...t, origIdx: idx }))
+      .filter(t => !covered.has(t.id));
 
     if (u.topics.length === 0) {
-      const hasUnitVideo = planned.some(p => p.unitNumber === u.unitNumber);
+      const hasUnitVideo = drafts.some(p => p.unitNumber === u.unitNumber);
       if (!hasUnitVideo) {
         const pyqRef = pickBestPyq(u.unitNumber, [u.unitTitle], pyqsByUnit, fallbackPyqs);
         const videoTitle = `Unit ${u.unitNumber}: ${u.unitTitle}`;
-        planned.push({
-          sortOrder: planned.length + 1,
+        drafts.push({
+          sortOrder: drafts.length + 1,
+          lessonOrder: 1,
           unitId: u.unitId,
           unitNumber: u.unitNumber,
           unitTitle: u.unitTitle,
@@ -386,24 +401,41 @@ export function normalizeVideoPlanItems(opts: {
           }),
           pyqReference: pyqRef,
           chunkIndex: Math.min(maxChunkIdx, Math.floor(((u.unitNumber - 1) / Math.max(1, units.length)) * chunkCount)),
+          _earliestTopicIdx: 0,
+          _rawOrder: 1,
         });
       }
       continue;
     }
 
-    // Group uncovered topics cleanly into focused 1-2 topic videos
-    const chunkSize = uncovered.length <= 2 ? 1 : 2;
-    for (let i = 0; i < uncovered.length; i += chunkSize) {
-      const slice = uncovered.slice(i, i + chunkSize);
+    if (uncoveredWithIdx.length === 0) continue;
+
+    // Pacing-aware grouping: Exam Sprint produces 2–3 consolidated videos/unit; Deep keeps 1–2 sub-topics/video
+    const existingForUnit = drafts.filter(d => d.unitNumber === u.unitNumber).length;
+    let chunkSize = 1;
+    if (pacingMode === 'sprint') {
+      const remainingBudget = existingForUnit === 0
+        ? (uncoveredWithIdx.length <= 2 ? uncoveredWithIdx.length : uncoveredWithIdx.length <= 4 ? 2 : 3)
+        : Math.max(1, 3 - existingForUnit);
+      chunkSize = Math.max(1, Math.ceil(uncoveredWithIdx.length / Math.max(1, remainingBudget)));
+    } else {
+      chunkSize = uncoveredWithIdx.length <= 2 ? 1 : 2;
+    }
+
+    for (let i = 0; i < uncoveredWithIdx.length; i += chunkSize) {
+      const slice = uncoveredWithIdx.slice(i, i + chunkSize);
       const titles = slice.map(t => t.title);
       const pyqRef = pickBestPyq(u.unitNumber, titles, pyqsByUnit, fallbackPyqs);
       const videoTitle =
         titles.length === 1
           ? `U${u.unitNumber} · ${titles[0]}`
-          : `U${u.unitNumber} · ${titles[0]} & ${titles[1]}`;
+          : titles.length === 2
+          ? `U${u.unitNumber} · ${titles[0]} & ${titles[1]}`
+          : `U${u.unitNumber} · ${titles[0]} (+${titles.length - 1} topics)`;
 
-      planned.push({
-        sortOrder: planned.length + 1,
+      drafts.push({
+        sortOrder: drafts.length + 1,
+        lessonOrder: slice[0].origIdx + 1,
         unitId: u.unitId,
         unitNumber: u.unitNumber,
         unitTitle: u.unitTitle,
@@ -428,17 +460,80 @@ export function normalizeVideoPlanItems(opts: {
         }),
         pyqReference: pyqRef,
         chunkIndex: Math.min(maxChunkIdx, Math.floor(((u.unitNumber - 1) / Math.max(1, units.length)) * chunkCount)),
+        _earliestTopicIdx: slice[0].origIdx,
+        _rawOrder: slice[0].origIdx + 1,
       });
     }
   }
 
-  // Sort cleanly by Unit number then original sequence
-  planned.sort((a, b) => {
+  // In sprint mode, if Gemini generated >3 items inside any single unit, gently merge excess consecutive pairs into <=3 lessons
+  if (pacingMode === 'sprint') {
+    const byUnit = new Map<number, DraftPlanned[]>();
+    for (const d of drafts) {
+      const arr = byUnit.get(d.unitNumber) ?? [];
+      arr.push(d);
+      byUnit.set(d.unitNumber, arr);
+    }
+    drafts.length = 0;
+    const unitNums = Array.from(byUnit.keys()).sort((a, b) => a - b);
+    for (const uNum of unitNums) {
+      const list = byUnit.get(uNum)!;
+      list.sort((a, b) => {
+        if (a._earliestTopicIdx !== b._earliestTopicIdx) return a._earliestTopicIdx - b._earliestTopicIdx;
+        return a._rawOrder - b._rawOrder;
+      });
+      while (list.length > 3) {
+        const last = list.pop()!;
+        const target = list[list.length - 1];
+        const mergedIds = Array.from(new Set([...target.topicIds, ...last.topicIds]));
+        const mergedTitles = Array.from(new Set([...target.topicTitles, ...last.topicTitles]));
+        const mergedTitle = mergedTitles.length >= 2
+          ? `U${target.unitNumber} · ${mergedTitles[0]} (+${mergedTitles.length - 1} topics)`
+          : target.videoTitle;
+        const u = unitByNum.get(uNum)!;
+        target.topicIds = mergedIds;
+        target.topicTitles = mergedTitles;
+        target.videoTitle = mergedTitle.slice(0, 140);
+        target.pyqReference = target.pyqReference || last.pyqReference;
+        target.promptText = buildMandatoryVideoPrompt({
+          subjectName,
+          mode,
+          unitNumber: target.unitNumber,
+          unitTitle: u?.unitTitle || target.unitTitle,
+          videoTitle: target.videoTitle,
+          topics: mergedTitles,
+          pyqQuestion: target.pyqReference,
+        });
+        target.visualPrompt = buildCustomVisualStylePrompt({
+          subjectName,
+          unitNumber: target.unitNumber,
+          unitTitle: u?.unitTitle || target.unitTitle,
+          videoTitle: target.videoTitle,
+          topics: mergedTitles,
+        });
+      }
+      drafts.push(...list);
+    }
+  }
+
+  // Sort strictly by Unit number then pedagogical topic progression -> assign 1..N per unit
+  drafts.sort((a, b) => {
     if (a.unitNumber !== b.unitNumber) return a.unitNumber - b.unitNumber;
-    return a.sortOrder - b.sortOrder;
+    if (a._earliestTopicIdx !== b._earliestTopicIdx) return a._earliestTopicIdx - b._earliestTopicIdx;
+    return a._rawOrder - b._rawOrder;
   });
 
-  return planned.map((item, idx) => ({ ...item, sortOrder: idx + 1 }));
+  const perUnitCounter = new Map<number, number>();
+  return drafts.map((item, idx) => {
+    const nextUnitLesson = (perUnitCounter.get(item.unitNumber) ?? 0) + 1;
+    perUnitCounter.set(item.unitNumber, nextUnitLesson);
+    const { _earliestTopicIdx: _e, _rawOrder: _r, ...clean } = item;
+    return {
+      ...clean,
+      lessonOrder: nextUnitLesson,
+      sortOrder: idx + 1,
+    };
+  });
 }
 
 export function buildSubjectStudyRoadmapSteps(opts: {
@@ -948,18 +1043,23 @@ export function resolveVideoOutputBaseDir(opts: {
 
 export const DEFAULT_VIDEO_FACTORY_SETTINGS: VideoFactorySettings = {
   format: 'explainer',
+  pacingMode: 'sprint',
   cooldownHours: 5,
   historyLimit: 5,
   autoSweep: true,
 };
 
-/** Normalize Video Factory configuration values with safe format and bounds checks. */
+/** Normalize Video Factory configuration values with safe format, pacingMode and bounds checks. */
 export function normalizeVideoFactorySettings(
   raw?: Partial<VideoFactorySettings> | null,
 ): VideoFactorySettings {
   const fmtRaw = String(raw?.format || '').toLowerCase();
   const format: VideoFactoryFormat =
     fmtRaw === 'cinematic' || fmtRaw === 'short' ? fmtRaw : 'explainer';
+
+  const pacingRaw = String(raw?.pacingMode || '').toLowerCase();
+  const pacingMode: VideoFactoryPacingMode =
+    pacingRaw === 'deep' ? 'deep' : 'sprint';
 
   const rawCooldown = Number(raw?.cooldownHours);
   const cooldownHours =
@@ -978,7 +1078,54 @@ export function normalizeVideoFactorySettings(
       ? raw.autoSweep
       : DEFAULT_VIDEO_FACTORY_SETTINGS.autoSweep;
 
-  return { format, cooldownHours, historyLimit, autoSweep };
+  return { format, pacingMode, cooldownHours, historyLimit, autoSweep };
+}
+
+/** Build an isolated per-account staging folder inside `<Downloads>/video/_incoming/acct_<id>`. */
+export function buildAccountStagingDir(downloadsVideoDir: string, accountId: number): string {
+  const safeId = Math.max(1, Math.round(Number(accountId) || 1));
+  return joinPreservingStyle(downloadsVideoDir, '_incoming', `acct_${safeId}`);
+}
+
+export const SEM3_THEORY_PRIORITY_CODES: readonly string[] = [
+  '3ME4-06',        // Material Science and Engineering
+  '3ME4-07',        // Mechanics of Solids
+  '3ME4-05',        // Engineering Thermodynamics
+  '3ME3-04',        // Engineering Mechanics
+  '3ME2-01',        // Advance Engineering Mathematics-I
+  '3ME1-03/4ME1-03', // Managerial Economics and Financial Accounting
+];
+
+/** Filter & sort Semester 3 theory subjects in exam-priority order, strictly excluding Technical Communication & labs. */
+export function orderSubjectsForSem3Batch<T extends { id: number; code?: string | null; name: string; semester?: number | null; is_practical?: number | boolean }>(
+  subjects: ReadonlyArray<T>,
+): T[] {
+  const eligible = subjects.filter(s => {
+    const code = String(s.code || '').toUpperCase().trim();
+    if (code === '3ME1-02' || code === '4ME1-02' || /technical\s+communication/i.test(s.name)) {
+      return false;
+    }
+    if (s.is_practical === 1 || s.is_practical === true) {
+      return false;
+    }
+    if (s.semester != null && Number(s.semester) !== 3) {
+      return false;
+    }
+    return true;
+  });
+
+  const rankOf = (s: T): number => {
+    const code = String(s.code || '').toUpperCase().trim();
+    const idx = SEM3_THEORY_PRIORITY_CODES.findIndex(c => code === c || code.includes(c.split('/')[0]));
+    return idx >= 0 ? idx : 99;
+  };
+
+  return [...eligible].sort((a, b) => {
+    const ra = rankOf(a);
+    const rb = rankOf(b);
+    if (ra !== rb) return ra - rb;
+    return a.id - b.id;
+  });
 }
 
 /**

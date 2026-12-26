@@ -1,9 +1,8 @@
 import React from 'react';
 import {
   Plus, Play, Check, Trash2, Clock, CalendarDays, Timer, Square, Pause,
-  AlertTriangle, FileText, Coffee,
-  Sparkles, MoreVertical, Edit3, Eye, History, ListTodo,
-  Mail,
+  AlertTriangle, FileText, Coffee, Sparkles, MoreVertical, Edit3, Eye, History, ListTodo,
+  Mail, PlayCircle, BookOpen,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -11,8 +10,8 @@ import {
   Badge, ConfirmDialog, EmptyState, ErrorState, Loading, Modal, SectionHeader, Spinner, Stat, Tabs,
 } from '../components/ui';
 import { EmailPlanModal } from '../components/EmailPlanModal';
-import { clock, dateLabel, hours, seconds, todayIso, truncate } from '../lib/format';
-import type { SessionRow, SubjectRow, TaskRow, TreeSubject, SessionPatch } from '../../../shared/types';
+import { clock, dateLabel, dbTimestampLocalDate, hours, localDateIso, seconds, todayIso, truncate } from '../lib/format';
+import type { SessionRow, SubjectExamDateRecord, SubjectRow, TaskRow, TreeSubject, SessionPatch } from '../../../shared/types';
 
 type GroupKey = 'overdue' | 'today' | 'upcoming' | 'done' | 'all';
 type HistoryRange = 'today' | 'yesterday' | 'week' | 'month' | 'all';
@@ -24,17 +23,23 @@ const PRIORITIES = ['HIGH', 'MEDIUM', 'LOW'];
 export function PlannerPage() {
   const toast = useApp(s => s.toast);
   const openDocument = useApp(s => s.openDocument);
+  const setPage = useApp(s => s.setPage);
   const timer = useApp(s => s.timer);
   const setTimer = useApp(s => s.setTimer);
   const resetTimer = useApp(s => s.resetTimer);
   const activeExamMode = useApp(s => s.activeExamMode);
   const currentUser = useApp(s => s.currentUser);
 
+  const trackMode: 'RTU' | 'GATE' = activeExamMode === 'GATE' ? 'GATE' : 'RTU';
+
   const [viewMode, setViewMode] = React.useState<ViewMode>('planner');
   const [tasks, setTasks] = React.useState<TaskRow[] | null>(null);
   const [sessions, setSessions] = React.useState<SessionRow[]>([]);
   const [subjects, setSubjects] = React.useState<SubjectRow[]>([]);
   const [tree, setTree] = React.useState<TreeSubject[]>([]);
+  const [subjectExamDates, setSubjectExamDates] = React.useState<SubjectExamDateRecord[]>([]);
+  const [examPlanBusy, setExamPlanBusy] = React.useState(false);
+  const [examPlanDailyMins, setExamPlanDailyMins] = React.useState(180);
   const [error, setError] = React.useState<string | null>(null);
   const [group, setGroup] = React.useState<GroupKey>('today');
   const [aiPlanModalOpen, setAiPlanModalOpen] = React.useState(false);
@@ -67,20 +72,22 @@ export function PlannerPage() {
   const load = React.useCallback(async () => {
     setError(null);
     try {
-      const [t, s, subs, tr] = await Promise.all([
+      const [t, s, subs, tr, examDates] = await Promise.all([
         api.tasks.list(),
         api.sessions.list(150),
-        api.syllabus.subjects('RTU'),
-        api.syllabus.tree('RTU'),
+        api.syllabus.subjects(trackMode),
+        api.syllabus.tree(trackMode),
+        api.tasks.listSubjectExamDates({ examMode: trackMode, semester: 3 }).catch(() => []),
       ]);
       setTasks(t);
       setSessions(s);
       setSubjects(subs);
       setTree(tr);
+      setSubjectExamDates(examDates);
     } catch (e) {
       setError((e as Error).message);
     }
-  }, []);
+  }, [trackMode]);
 
   // Initial load and real-time event subscriptions
   React.useEffect(() => {
@@ -367,13 +374,67 @@ export function PlannerPage() {
     }
   };
 
+  const handleUpdateSubjectExamDate = async (subjectId: number, examDate: string) => {
+    try {
+      const updated = await api.tasks.setSubjectExamDate(subjectId, examDate || null, '10:00 AM');
+      setSubjectExamDates(updated);
+      toast(examDate ? `Exam date saved (${examDate})` : 'Exam date cleared', 'success');
+    } catch (e: any) {
+      toast(e?.message || 'Could not update exam date', 'error');
+    }
+  };
+
+  const handleGenerateSemExamPlan = async () => {
+    setExamPlanBusy(true);
+    try {
+      const res = await api.tasks.generateSemExamPlan({
+        examMode: trackMode,
+        semester: 3,
+        dailyMinutes: examPlanDailyMins,
+        replacePendingAutoPlan: true,
+      });
+      await load();
+      setGroup('today');
+      toast(
+        `Exam Plan Ready! ${res.tasksCreated} tasks scheduled (${res.todayTasksCreated} in Today's Study Queue across ${res.subjectsCovered} subjects).`,
+        'success',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Could not generate exam plan', 'error');
+    } finally {
+      setExamPlanBusy(false);
+    }
+  };
+
+  const openTaskDestination = React.useCallback((task: TaskRow) => {
+    if (task.document_id) {
+      openDocument(task.document_id, task.page ?? 1);
+      return;
+    }
+    if (task.task_kind === 'watch_lecture' || task.lecture_id) {
+      setPage('lectures');
+      return;
+    }
+    if (task.task_kind === 'revise_formulas') {
+      setPage('formulas');
+      return;
+    }
+    if (task.task_kind === 'solve_pyq') {
+      setPage('exam');
+      return;
+    }
+    if (task.task_kind === 'mistake_review') {
+      setPage('practice');
+    }
+  }, [openDocument, setPage]);
+
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
   if (!tasks) return <Loading label="Loading planner…" />;
 
   const today = todayIso();
-  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-  const weekStart = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
-  const monthStart = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+  const yesterday = localDateIso(-1);
+  const weekStart = localDateIso(-6);
+  const monthStart = localDateIso(-29);
 
   const grouped = {
     overdue: tasks.filter(t => t.status !== 'done' && t.planned_date && t.planned_date.slice(0, 10) < today),
@@ -385,17 +446,20 @@ export function PlannerPage() {
   const visible = grouped[group];
 
   const todaySeconds = sessions
-    .filter(s => s.started_at.slice(0, 10) === today)
+    .filter(s => dbTimestampLocalDate(s.started_at) === today)
     .reduce((sum, s) => sum + s.active_seconds, 0);
   const plannedMinutes = grouped.today.reduce((s, t) => s + t.est_minutes, 0);
 
-  // Group AI plans if present
-  const isAiPlan = (t: TaskRow) => t.title.startsWith('[AI Plan]') || (t.notes && t.notes.includes('🤖 AI Plan'));
+  // Group AI / Auto Exam plan tasks if present
+  const isAiPlan = (t: TaskRow) =>
+    t.title.startsWith('[AI Plan]') ||
+    t.title.startsWith('[Exam Plan]') ||
+    Boolean(t.notes && t.notes.includes('🤖 AI Plan'));
   const currentAiTasks = visible.filter(isAiPlan);
 
   // Filtered sessions for History View
   const filteredSessions = sessions.filter(s => {
-    const sDate = s.started_at ? s.started_at.slice(0, 10) : '';
+    const sDate = dbTimestampLocalDate(s.started_at);
     if (historyRange === 'today' && sDate !== today) return false;
     if (historyRange === 'yesterday' && sDate !== yesterday) return false;
     if (historyRange === 'week' && sDate < weekStart) return false;
@@ -505,7 +569,7 @@ export function PlannerPage() {
                 <Stat
                   label="Studied today"
                   value={hours(todaySeconds)}
-                  sub={`${sessions.filter(s => s.started_at.slice(0, 10) === today).length} session(s)`}
+                  sub={`${sessions.filter(s => dbTimestampLocalDate(s.started_at) === today).length} session(s)`}
                 />
                 <Stat
                   label="Overdue"
@@ -515,6 +579,115 @@ export function PlannerPage() {
                 />
                 <Stat label="Completed" value={grouped.done.length} sub="All time" accent="var(--color-accent2)" />
               </div>
+
+              {/* Sem Exam Schedule & Live Readiness Strip */}
+              {subjectExamDates.length > 0 && (
+                <div
+                  className="mt-3 rounded-xl border p-3 space-y-2.5"
+                  style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                  data-testid="sem-exam-dates-panel"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-[var(--color-text)]">
+                        <CalendarDays size={13} style={{ color: 'var(--color-accent)' }} />
+                        <span>{trackMode === 'RTU' ? 'Sem 3 Subject Exam Dates & Readiness' : 'GATE Section Readiness & Schedule'}</span>
+                      </div>
+                      <p className="text-[10.5px]" style={{ color: 'var(--color-muted)' }}>
+                        Set exam dates per subject and click Generate Exam Plan to schedule unwatched Unit videos (step order), Formula Vault, and PYQ drills.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        className="input h-7 text-[11px]"
+                        value={examPlanDailyMins}
+                        onChange={e => setExamPlanDailyMins(Number(e.target.value) || 180)}
+                        title="Daily study time budget"
+                        data-testid="exam-plan-daily-mins"
+                      >
+                        <option value={120}>2 hrs / day</option>
+                        <option value={180}>3 hrs / day</option>
+                        <option value={240}>4 hrs / day</option>
+                        <option value={300}>5 hrs / day</option>
+                        <option value={360}>6 hrs / day</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary gap-1.5 text-xs"
+                        disabled={examPlanBusy}
+                        onClick={() => void handleGenerateSemExamPlan()}
+                        data-testid="generate-exam-plan-btn"
+                      >
+                        {examPlanBusy ? <Spinner size={12} /> : <Sparkles size={12} />}
+                        <span>Generate Exam Plan</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {subjectExamDates.map(sub => {
+                      const dLeft = sub.daysLeft;
+                      const badgeCls =
+                        dLeft == null
+                          ? 'border-[var(--color-border)] bg-[var(--color-panel)] text-[var(--color-muted)]'
+                          : dLeft <= 3
+                          ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                          : dLeft <= 10
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300';
+
+                      return (
+                        <div
+                          key={sub.subjectId}
+                          className="rounded-lg border p-2.5 space-y-1.5"
+                          style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel)' }}
+                          data-testid={`subject-exam-card-${sub.subjectId}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate text-[11.5px] font-semibold text-[var(--color-text)]" title={sub.subjectName}>
+                                {sub.subjectCode ? `${sub.subjectCode} · ` : ''}{sub.subjectName}
+                              </div>
+                              <div className="text-[10px]" style={{ color: 'var(--color-muted)' }}>
+                                {sub.watchedLectures}/{sub.totalLectures} videos · {sub.completedTopics}/{sub.totalTopics} topics · Readiness {sub.readinessPercent}%
+                              </div>
+                            </div>
+                            <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                              {dLeft == null
+                                ? 'No date'
+                                : dLeft < 0
+                                ? `${Math.abs(dLeft)}d ago`
+                                : dLeft === 0
+                                ? 'Exam Today'
+                                : `${dLeft} days left`}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <div className="h-1 flex-1 overflow-hidden rounded-full bg-[var(--color-panel3)]">
+                              <div
+                                className="h-full rounded-full transition-all"
+                                style={{
+                                  width: `${sub.readinessPercent}%`,
+                                  background: sub.readinessPercent >= 80 ? '#10b981' : 'var(--color-accent)',
+                                }}
+                              />
+                            </div>
+                            <input
+                              type="date"
+                              className="input h-6 w-[124px] px-1.5 py-0 text-[10.5px]"
+                              value={sub.examDate || ''}
+                              onChange={e => void handleUpdateSubjectExamDate(sub.subjectId, e.target.value)}
+                              aria-label={`Exam date for ${sub.subjectName}`}
+                              data-testid={`subject-exam-date-${sub.subjectId}`}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div className="mt-3">
                 <Tabs
@@ -604,6 +777,7 @@ export function PlannerPage() {
                   onPauseResume={() => setTimer({ running: !timer.running })}
                   onComplete={(t) => void completeTask(t)}
                   onReschedule={(t) => setRescheduleTask(t)}
+                  onLaunch={(t) => openTaskDestination(t)}
                 />
               )}
 
@@ -642,7 +816,11 @@ export function PlannerPage() {
                       onReschedule={() => setRescheduleTask(task)}
                       onEdit={() => setEditor({ open: true, task })}
                       onDelete={() => setConfirmDelete(task)}
-                      onOpenDoc={task.document_id ? () => openDocument(task.document_id!, task.page ?? 1) : undefined}
+                      onOpenDoc={
+                        task.document_id || task.lecture_id || (task.task_kind && task.task_kind !== 'general')
+                          ? () => openTaskDestination(task)
+                          : undefined
+                      }
                     />
                   ))}
                 </div>
@@ -1551,6 +1729,7 @@ function AiPlanOverview({
   onPauseResume,
   onComplete,
   onReschedule,
+  onLaunch,
 }: {
   tasks: TaskRow[];
   timer: any;
@@ -1558,13 +1737,15 @@ function AiPlanOverview({
   onPauseResume: () => void;
   onComplete: (t: TaskRow) => void;
   onReschedule: (t: TaskRow) => void;
+  onLaunch: (t: TaskRow) => void;
 }) {
   const totalMin = tasks.reduce((sum, t) => sum + t.est_minutes, 0);
   const completedTasks = tasks.filter(t => t.status === 'done');
   const percent = tasks.length > 0 ? Math.round((completedTasks.length / tasks.length) * 100) : 0;
   const firstTask = tasks[0];
-  const subjectName = firstTask.subject_name || 'Engineering';
-  const topicName = firstTask.topic_title || 'Target Topic';
+  const isSemExamPlan = tasks.some(t => t.title.startsWith('[Exam Plan]'));
+  const subjectName = firstTask.subject_name || 'Sem 3 Subjects';
+  const topicName = firstTask.topic_title || (isSemExamPlan ? "Today's Study Queue" : 'Target Topic');
 
   return (
     <div
@@ -1584,8 +1765,10 @@ function AiPlanOverview({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold tracking-tight">AI Study Plan: {topicName}</h3>
-              <Badge color="var(--color-accent)">✨ Gemini AI Plan</Badge>
+              <h3 className="text-sm font-semibold tracking-tight">
+                {isSemExamPlan ? "Today's Exam Study Queue" : `AI Study Plan: ${topicName}`}
+              </h3>
+              <Badge color="var(--color-accent)">{isSemExamPlan ? 'Auto Exam Plan' : '✨ Gemini AI Plan'}</Badge>
             </div>
             <div className="text-[11px]" style={{ color: 'var(--color-muted)' }}>
               {subjectName} · {tasks.length} structured sessions · {totalMin} minutes total
@@ -1616,7 +1799,7 @@ function AiPlanOverview({
         {tasks.map((task, idx) => {
           const isDone = task.status === 'done';
           const isActive = Boolean(timer.sessionId && (timer.label === task.title || task.status === 'in_progress'));
-          const cleanTitle = task.title.replace(/^\[AI Plan\]\s*/, '');
+          const cleanTitle = task.title.replace(/^\[(?:AI|Exam) Plan\]\s*/, '');
 
           return (
             <div
@@ -1683,6 +1866,21 @@ function AiPlanOverview({
                     <button className="btn btn-sm btn-primary" onClick={() => onStart(task)}>
                       <Play size={11} /> Start
                     </button>
+                    {task.task_kind && task.task_kind !== 'general' && (
+                      <button
+                        className="btn btn-sm"
+                        onClick={() => onLaunch(task)}
+                        title="Jump straight to Lecture, Formula Vault, or PYQ Practice"
+                      >
+                        {task.task_kind === 'watch_lecture' ? (
+                          <><PlayCircle size={11} /> Watch</>
+                        ) : task.task_kind === 'revise_formulas' ? (
+                          <><BookOpen size={11} /> Formulas</>
+                        ) : (
+                          <><Sparkles size={11} /> Practice</>
+                        )}
+                      </button>
+                    )}
                     <button className="btn btn-sm" onClick={() => onReschedule(task)}>
                       <CalendarDays size={11} /> Reschedule
                     </button>
@@ -1720,8 +1918,11 @@ function TaskRowView({
   onOpenDoc?: () => void;
 }) {
   const done = task.status === 'done';
-  const isAi = task.title.startsWith('[AI Plan]') || (task.notes && task.notes.includes('🤖 AI Plan'));
-  const cleanTitle = task.title.replace(/^\[AI Plan\]\s*/, '');
+  const isAi =
+    task.title.startsWith('[AI Plan]') ||
+    task.title.startsWith('[Exam Plan]') ||
+    (task.notes && task.notes.includes('🤖 AI Plan'));
+  const cleanTitle = task.title.replace(/^\[(?:AI|Exam) Plan\]\s*/, '');
 
   return (
     <div
@@ -1840,7 +2041,7 @@ function RescheduleModal({
     }
   };
 
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const tomorrow = localDateIso(1);
 
   return (
     <Modal open={open} title="Reschedule Study Session" onClose={onClose} width={420}>
@@ -1945,11 +2146,13 @@ function TaskEditor({
       if (task) {
         await api.tasks.update(task.id, {
           title: payload.title,
-          plannedDate: payload.plannedDate,
+          subjectId: payload.subjectId ?? null,
+          topicId: payload.topicId ?? null,
+          plannedDate: payload.plannedDate ?? null,
           priority,
           estMinutes,
           examTarget,
-          notes: payload.notes,
+          notes: payload.notes ?? null,
         });
       } else {
         await api.tasks.create(payload);
@@ -2094,10 +2297,7 @@ function AiAdaptivePlanModal({
 
   // Halving Planner States
   const [halvingExamName, setHalvingExamName] = React.useState('RTU Midterm Exam');
-  const [halvingExamDate, setHalvingExamDate] = React.useState(() => {
-    const d = new Date(Date.now() + 16 * 86400000);
-    return d.toISOString().slice(0, 10);
-  });
+  const [halvingExamDate, setHalvingExamDate] = React.useState(() => localDateIso(16));
   const [halvingExamTime, setHalvingExamTime] = React.useState('10:00');
   const [halvingSubject, setHalvingSubject] = React.useState('Mechanics of Solids (SOM)');
   const [halvingPattern, setHalvingPattern] = React.useState<'RTU_MIDTERM' | 'RTU_ENDSEM' | 'GATE'>('RTU_MIDTERM');

@@ -54,6 +54,15 @@ interface AppState {
   pendingTopicId: number | null;
   pendingPracticeSubject: string | null;
   pendingAiPrompt: string | null;
+  pendingWhiteboardLaunch: {
+    mode?: 'RTU' | 'GATE';
+    subjectId?: number | null;
+    subjectName?: string;
+    unitNumber?: number | null;
+    topicTitle: string;
+    documentId?: number | null;
+    autoStart?: boolean;
+  } | null;
   pendingSettingsTab: 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about' | null;
   quickNote: { open: boolean; documentId?: number; page?: number } | null;
   timer: TimerState;
@@ -88,6 +97,16 @@ interface AppState {
   clearPendingPracticeSubject(): void;
   openAiWithPrompt(prompt: string): void;
   clearPendingAiPrompt(): void;
+  openWhiteboardTutor(launch: {
+    mode?: 'RTU' | 'GATE';
+    subjectId?: number | null;
+    subjectName?: string;
+    unitNumber?: number | null;
+    topicTitle: string;
+    documentId?: number | null;
+    autoStart?: boolean;
+  }): void;
+  clearPendingWhiteboardLaunch(): void;
   openSettingsTab(tab: 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about'): void;
   clearPendingSettingsTab(): void;
 
@@ -191,6 +210,7 @@ export const useApp = create<AppState>((set, get) => ({
   pendingTopicId: null,
   pendingPracticeSubject: null,
   pendingAiPrompt: null,
+  pendingWhiteboardLaunch: null,
   pendingSettingsTab: null,
   quickNote: null,
   timer: read<TimerState>(LS.timer, defaultTimer),
@@ -365,6 +385,20 @@ export const useApp = create<AppState>((set, get) => ({
     set({ pendingAiPrompt: null });
   },
 
+  openWhiteboardTutor(launch) {
+    write(LS.page, 'ai');
+    set({
+      pendingWhiteboardLaunch: launch,
+      page: 'ai',
+      paletteOpen: false,
+      readerFocus: false,
+    });
+  },
+
+  clearPendingWhiteboardLaunch() {
+    set({ pendingWhiteboardLaunch: null });
+  },
+
   toggleSidebar() {
     const next = !get().sidebarCollapsed;
     write(LS.sidebar, next);
@@ -500,6 +534,8 @@ export function applyTheme(theme: 'dark' | 'light' | 'system'): void {
     ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
     : theme;
   document.documentElement.setAttribute('data-theme', resolved);
+  document.documentElement.classList.toggle('dark', resolved === 'dark');
+  document.documentElement.classList.toggle('light', resolved === 'light');
   document.documentElement.style.colorScheme = resolved;
 }
 

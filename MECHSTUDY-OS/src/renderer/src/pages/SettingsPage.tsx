@@ -3,7 +3,7 @@ import {
   Settings as SettingsIcon, Palette, FolderOpen, ScanText, Database, ShieldCheck,
   Info, RefreshCw, FolderSearch, Play, Pause, Square, Check, AlertTriangle,
   Download, Trash2, RotateCcw, ExternalLink, HardDrive, FileText, Link2, Save,
-  Cpu, Clock, CircleCheck, Wand2, Archive, Upload, Film,
+  Cpu, Clock, CircleCheck, Wand2, Archive, Upload, Film, Users, Zap, Plus,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../store';
@@ -15,8 +15,8 @@ import { bytes, dateLabel, truncate } from '../lib/format';
 import { ReaderSettingsTab } from './settings/ReaderSettingsTab';
 import type {
   AppInfo, BackupRow, DbStats, IndexProgress, IntegrityReport, Issue,
-  OcrJob, OcrProgress, OcrStatus, BackupRow as Backup,
-  VideoFactoryFormat, VideoFactorySettings,
+  NlmAccountRecord, OcrJob, OcrProgress, OcrStatus, BackupRow as Backup,
+  VideoFactoryFormat, VideoFactoryPacingMode, VideoFactorySettings,
 } from '../../../shared/types';
 
 type Tab = 'general' | 'reader' | 'ocr' | 'videoFactory' | 'data' | 'integrity' | 'about';
@@ -1240,19 +1240,41 @@ function VideoFactoryTab({
 }) {
   const [settings, setSettings] = React.useState<VideoFactorySettings>({
     format: 'explainer',
+    pacingMode: 'sprint',
     cooldownHours: 5,
     historyLimit: 5,
     autoSweep: true,
   });
+  const [accounts, setAccounts] = React.useState<NlmAccountRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [accountBusyId, setAccountBusyId] = React.useState<number | 'add' | null>(null);
+
+  const loadAll = React.useCallback(async () => {
+    const [res, accs] = await Promise.all([
+      api.videoFactory.getSettings(),
+      api.videoFactory.listAccounts().catch(() => []),
+    ]);
+    setSettings(res);
+    setAccounts(accs);
+  }, []);
 
   React.useEffect(() => {
-    void api.videoFactory.getSettings()
-      .then((res) => setSettings(res))
+    void loadAll()
       .catch((e: Error) => toast(e.message, 'error'))
       .finally(() => setLoading(false));
-  }, [toast]);
+  }, [loadAll, toast]);
+
+  React.useEffect(() => {
+    const waiting = accounts.filter(a => a.status === 'signed_out' && a.window_open);
+    if (waiting.length === 0) return;
+    const t = window.setInterval(() => {
+      void Promise.all(waiting.map(w => api.videoFactory.checkAccountAuth(w.id).catch(() => w)))
+        .then(() => api.videoFactory.listAccounts().then(setAccounts))
+        .catch(() => {});
+    }, 2500);
+    return () => window.clearInterval(t);
+  }, [accounts]);
 
   const update = async (patch: Partial<VideoFactorySettings>, message = 'Video Factory settings saved') => {
     const optimistic = { ...settings, ...patch };
@@ -1266,6 +1288,71 @@ function VideoFactoryTab({
       toast((e as Error).message, 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddAccount = async () => {
+    setAccountBusyId('add');
+    try {
+      const acc = await api.videoFactory.addAccount();
+      setAccounts(prev => [...prev.filter(x => x.id !== acc.id), acc]);
+      toast(
+        acc.status === 'ready'
+          ? `${acc.label} connected & ready for parallel video generation!`
+          : `Opened ${acc.label} (${acc.cdp_port}) — sign in once with your second Google email.`,
+        'info',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Could not add Google account', 'error');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleAccountLogin = async (accountId: number) => {
+    setAccountBusyId(accountId);
+    try {
+      const updated = await api.videoFactory.openAccountLogin(accountId);
+      setAccounts(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      toast(
+        updated.status === 'ready'
+          ? `${updated.label} verified and ready!`
+          : `Opened Chrome/Edge for ${updated.label} — complete Google Sign-In in that window.`,
+        'info',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Could not open Google sign-in window', 'error');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleCheckAccount = async (accountId: number) => {
+    setAccountBusyId(accountId);
+    try {
+      const updated = await api.videoFactory.checkAccountAuth(accountId);
+      setAccounts(prev => prev.map(a => (a.id === updated.id ? updated : a)));
+      toast(
+        updated.status === 'ready' ? `${updated.label} is signed in and ready!` : `${updated.label} status: ${updated.status}`,
+        updated.status === 'ready' ? 'success' : 'info',
+      );
+    } catch (e: any) {
+      toast(e?.message || 'Could not check account status', 'error');
+    } finally {
+      setAccountBusyId(null);
+    }
+  };
+
+  const handleRemoveAccount = async (acc: NlmAccountRecord) => {
+    setAccountBusyId(acc.id);
+    try {
+      await api.videoFactory.removeAccount(acc.id);
+      setAccounts(prev => prev.filter(a => a.id !== acc.id));
+      toast(`Removed ${acc.label}`, 'info');
+    } catch (e: any) {
+      toast(e?.message || 'Could not remove account', 'error');
+    } finally {
+      setAccountBusyId(null);
     }
   };
 
@@ -1297,8 +1384,154 @@ function VideoFactoryTab({
     },
   ];
 
+  const pacingCards: Array<{
+    id: VideoFactoryPacingMode;
+    title: string;
+    badge: string;
+    desc: string;
+  }> = [
+    {
+      id: 'sprint',
+      title: 'Exam Sprint (Fast)',
+      badge: 'Default · 2–3 Videos / Unit',
+      desc: 'Groups unit topics into 2–3 high-yield Explainer videos (~12–15 per subject) covering 100% syllabus, numericals & PYQs in 1/3 the time.',
+    },
+    {
+      id: 'deep',
+      title: 'Deep Granular',
+      badge: '1 Video / Sub-Topic',
+      desc: 'Dedicated deep-dive video per individual topic (~20–38 per subject) for relaxed semester study without exam time crunch.',
+    },
+  ];
+
   return (
     <div className="space-y-4">
+      <Card
+        title="NotebookLM Accounts Pool (Parallel Workers & Auto-Failover)"
+        description="Connect 2 or more Google emails on isolated 127.0.0.1 Chrome profiles. Workers run simultaneously and auto-failover if one account hits quota."
+        icon={<Users size={14} />}
+        action={
+          <button
+            type="button"
+            className="btn btn-xs btn-primary gap-1"
+            disabled={accountBusyId === 'add'}
+            onClick={() => void handleAddAccount()}
+            data-testid="settings-add-nlm-account-btn"
+          >
+            {accountBusyId === 'add' ? <Spinner size={11} /> : <Plus size={12} />}
+            Add Another Google Account
+          </button>
+        }
+      >
+        <div className="space-y-2" data-testid="settings-nlm-accounts-list">
+          {accounts.map(acc => {
+            const stColor =
+              acc.status === 'ready'
+                ? '#10b981'
+                : acc.status === 'busy'
+                ? '#8b5cf6'
+                : acc.status === 'rate_limited'
+                ? '#f59e0b'
+                : '#38bdf8';
+
+            return (
+              <div
+                key={acc.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                style={{ borderColor: 'var(--color-border)', background: 'var(--color-panel2)' }}
+                data-testid={`settings-nlm-account-${acc.id}`}
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold" style={{ color: 'var(--color-text)' }}>
+                      {acc.label}
+                    </span>
+                    <Badge color={stColor}>{acc.status.replace('_', ' ').toUpperCase()}</Badge>
+                    <span className="font-mono text-[10px]" style={{ color: 'var(--color-muted)' }}>
+                      127.0.0.1:{acc.cdp_port}
+                    </span>
+                  </div>
+                  <div className="truncate text-[10.5px]" style={{ color: 'var(--color-muted)' }}>
+                    Profile: {acc.profile_dir}
+                    {acc.status === 'rate_limited' && acc.retry_after_ts ? ` · Resets at ${dateLabel(acc.retry_after_ts)}` : ''}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-secondary gap-1"
+                    disabled={accountBusyId === acc.id}
+                    onClick={() => void handleAccountLogin(acc.id)}
+                  >
+                    <ExternalLink size={11} /> {acc.status === 'ready' ? 'Open Profile' : 'Sign In'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost gap-1"
+                    disabled={accountBusyId === acc.id}
+                    onClick={() => void handleCheckAccount(acc.id)}
+                    title="Re-check Google login status"
+                  >
+                    <RefreshCw size={11} />
+                  </button>
+                  {!acc.is_primary && (
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost text-red-400"
+                      disabled={accountBusyId === acc.id}
+                      onClick={() => void handleRemoveAccount(acc)}
+                      title="Remove secondary account"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Card
+        title="Syllabus Pacing Mode"
+        description="Choose between fast exam-prep consolidation or deep 1-video-per-subtopic coverage."
+        icon={<Zap size={14} />}
+        action={<Badge color="var(--color-accent)">{settings.pacingMode === 'sprint' ? 'EXAM SPRINT' : 'DEEP GRANULAR'}</Badge>}
+      >
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {pacingCards.map((opt) => {
+            const active = settings.pacingMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`vf-pacing-${opt.id}`}
+                onClick={() => void update({ pacingMode: opt.id }, `Pacing mode set to ${opt.title}`)}
+                className="rounded-xl border p-3 text-left transition-all"
+                style={{
+                  borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
+                  background: active ? 'color-mix(in srgb, var(--color-accent) 12%, var(--color-panel))' : 'var(--color-panel2)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold" style={{ color: 'var(--color-text)' }}>
+                    {opt.title}
+                  </span>
+                  {active && <Check size={13} style={{ color: 'var(--color-accent)' }} />}
+                </div>
+                <div className="mt-1 text-[10px] font-semibold" style={{ color: 'var(--color-accent)' }}>
+                  {opt.badge}
+                </div>
+                <p className="mt-1.5 text-[11px] leading-snug" style={{ color: 'var(--color-muted)' }}>
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
       <Card
         title="NotebookLM Video Format"
         description="Applied automatically whenever Video Factory launches NotebookLM Studio Customise Video Overview."

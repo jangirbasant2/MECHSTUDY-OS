@@ -1,7 +1,12 @@
 import { all, get, run, getDb } from '../../db';
+import { getDocumentPageText } from '../../db/pageTextHelper';
 import { addMessage, getConversationMessages, getConversationDocuments } from './chat';
 import { decrementTemporaryScreenshots } from './temporaryScreenshots';
-import { chatStreamGemini, normalizeGeminiModel } from './gemini';
+import {
+  chatStreamOpenRouter,
+  getEffectiveOpenRouterModel,
+} from './openrouter';
+import { normalizeOpenRouterModel } from './openrouterHelpers';
 import { getAiSettings } from './settings';
 import { formatMemoriesForPrompt } from './memory';
 import { ToolRegistry } from './toolRegistry';
@@ -451,8 +456,8 @@ export async function processUserMessage(
 
   const settings = getAiSettings();
   const convRow = get<{ id: number; model: string | null }>('SELECT id, model FROM ai_conversations WHERE id = ?', req.conversationId);
-  const rawModel = req.model || convRow?.model || settings.selectedModel;
-  const model = normalizeGeminiModel(rawModel);
+  const rawModel = req.model || convRow?.model || settings.openrouterModel || settings.selectedModel;
+  const model = getEffectiveOpenRouterModel(normalizeOpenRouterModel(rawModel));
 
   // Self-heal and keep conversation model updated with active model
   if (convRow && convRow.model !== model) {
@@ -490,11 +495,7 @@ export async function processUserMessage(
           selectedTextContext = `\n\n[STUDENT SELECTED TEXT (PRIORITY 1 - HIGHEST)]\nThe student explicitly selected and highlighted this exact passage from the page:\n"""\n${req.selectedText.trim()}\n"""\nDirectly address, explain, simplify, or solve based on this selected text!`;
         }
         if (req.contextPage) {
-          const pageRow = get<{ text: string | null; ocr_text: string | null }>(
-            'SELECT text, ocr_text FROM document_pages WHERE document_id = ? AND page = ?',
-            req.contextDocumentId, req.contextPage
-          );
-          const text = (pageRow?.text || pageRow?.ocr_text || '').trim();
+          const text = getDocumentPageText(getDb(), Number(req.contextDocumentId), Number(req.contextPage));
           if (text) {
             pageContext = `\n\n[OPEN DOCUMENT PAGE CONTEXT (Priority 2)]\nDocument: "${doc?.filename || 'Current Document'}" (Doc #${req.contextDocumentId}), Page: ${req.contextPage}\n"""\n${text.slice(0, 3500)}\n"""\nUse this open page context as your primary reference for explanations, derivations, and questions.`;
           }
@@ -651,7 +652,7 @@ When recommending PDFs, notes, books, or page numbers:
       maxToolLoops--;
       let loopToolCalls: AiToolCall[] = [];
 
-      const response = await chatStreamGemini({
+      const response = await chatStreamOpenRouter({
         model,
         systemPrompt,
         messages: messagesToSend as any,
@@ -942,21 +943,17 @@ When recommending PDFs, notes, books, or page numbers:
       // 1. If user asked about curriculum/syllabus/PDFs, deliver offline answer directly from verified local SQLite database
       const offlineCurriculum = getCurriculumRecommendation(req.content, req.conversationId);
       if (offlineCurriculum) {
-        userNotice = `*(Note: Google AI Studio servers were temporarily busy or congested — answered directly from your verified local RTU curriculum and indexed PDF library)*\n\n${offlineCurriculum.formattedMarkdown}`;
+        userNotice = `*(Note: OpenRouter was temporarily unavailable — answered directly from your verified local RTU curriculum and indexed PDF library)*\n\n${offlineCurriculum.formattedMarkdown}`;
       } else if (cleanMsg.includes('not configured') || cleanMsg.includes('empty')) {
-        userNotice = `⚠️ **Google AI Studio API Key Required**\n\nTo chat with the AI Tutor, please add your Google AI Studio API key in the top header menu or Settings.\n\n*You can get a free API key at [aistudio.google.com](https://aistudio.google.com/app/apikey).*`;
-      } else if (cleanMsg.includes('API key not valid') || cleanMsg.includes('API_KEY_INVALID')) {
-        userNotice = `⚠️ **Invalid API Key**\n\nGoogle AI Studio reported that your API key is invalid. Please verify or re-enter your key in the top header menu.\n\n*Error details:* \`${cleanMsg}\``;
-      } else if (cleanMsg.includes('429') || cleanMsg.includes('quota') || cleanMsg.includes('RESOURCE_EXHAUSTED')) {
-        userNotice = `⚠️ **Rate Limit / Quota Exceeded**\n\nGoogle AI Studio rate limit reached. The system attempted automatic fallback. Please wait a few seconds before trying again, or switch models in the header menu.`;
-      } else if (cleanMsg.includes('503') || cleanMsg.includes('high demand') || cleanMsg.includes('UNAVAILABLE')) {
-        userNotice = `⚠️ **Temporary High Demand on Google AI Servers (503)**\n\nGoogle AI Studio is experiencing temporary peak traffic right now. MECHSTUDY OS attempted automatic retry and model fallback. Please wait a few moments and try your question again.`;
-      } else if (cleanMsg.includes('404') || cleanMsg.includes('no longer available') || cleanMsg.includes('NOT_FOUND')) {
-        try {
-          run("UPDATE ai_conversations SET model = 'gemini-2.5-flash' WHERE id = ?", req.conversationId);
-          run("UPDATE app_settings SET value = 'gemini-2.5-flash' WHERE key = 'ai.selectedModel'");
-        } catch { /* non-fatal */ }
-        userNotice = `⚠️ **Model Auto-Migrated**\n\nThe previous model has been retired by Google. MECHSTUDY-OS has automatically migrated your conversation to **gemini-2.5-flash**. Please send your message again!`;
+        userNotice = `⚠️ **OpenRouter API Key Required**\n\nTo chat with the AI Tutor, add your **OpenRouter API key** in **Settings → Reader & AI** (or the top header **AI Setup** menu).\n\n*Google AI Studio remains dedicated cleanly to Spark Live Voice (Leda) & OCR without quota collisions.*`;
+      } else if (cleanMsg.includes('401') || cleanMsg.includes('API key not valid') || cleanMsg.includes('rejected')) {
+        userNotice = `⚠️ **Invalid OpenRouter API Key**\n\nOpenRouter rejected your API key. Please check your key in **Settings → Reader & AI**.\n\n*Error details:* \`${cleanMsg}\``;
+      } else if (cleanMsg.includes('429') || cleanMsg.includes('quota') || cleanMsg.includes('rate limit')) {
+        userNotice = `⚠️ **OpenRouter Rate Limit Reached (429)**\n\nMECHSTUDY OS attempted automatic backoff. Wait a moment or switch to another OpenRouter model slug in Settings.`;
+      } else if (cleanMsg.includes('502') || cleanMsg.includes('503') || cleanMsg.includes('overloaded')) {
+        userNotice = `⚠️ **Temporary OpenRouter Upstream Delay (502/503)**\n\nThe upstream model provider is temporarily busy. Please wait a moment and try again.`;
+      } else if (cleanMsg.includes('404') || cleanMsg.includes('no longer available') || cleanMsg.includes('No endpoints found')) {
+        userNotice = `⚠️ **OpenRouter Model Unavailable (404)**\n\nCheck your OpenRouter model slug in **Settings → Reader & AI** (recommended default: \`google/gemini-2.5-flash\`).`;
       } else if (
         cleanMsg.toLowerCase().includes('fetch failed') ||
         cleanMsg.toLowerCase().includes('network') ||
@@ -964,7 +961,7 @@ When recommending PDFs, notes, books, or page numbers:
         cleanMsg.toLowerCase().includes('etimedout') ||
         cleanMsg.toLowerCase().includes('socket')
       ) {
-        userNotice = `⚠️ **Network Connection Glitch (fetch failed)**\n\nUnable to reach Google AI Studio servers momentarily. Please verify your internet connection. MECHSTUDY OS will automatically reconnect on your next message.`;
+        userNotice = `⚠️ **Network Connection Glitch**\n\nUnable to reach \`openrouter.ai\` momentarily. Please check your internet connection and retry.`;
       }
 
       const errorMsg = addMessage({

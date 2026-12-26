@@ -7,13 +7,14 @@ import {
   FileText, Sparkles, Award, Calendar, BookOpen, Loader2,
   Eye, EyeOff, Printer, ArrowRight,
   GraduationCap, Check, Clock,
-  UploadCloud, Play, Pause, AlertTriangle, BookMarked
+  UploadCloud, Play, Pause, AlertTriangle, BookMarked, RefreshCw,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatMathMarkdown } from '../lib/markdown';
 import { useApp } from '../store';
 import { Loading, Modal } from './ui';
-import type { ExamPaperRecord, RtuEvaluationResult } from '../../../shared/types';
+import { SimilarVariationModal } from './SimilarVariationModal';
+import type { ExamPaperRecord, RtuEvaluationResult, SimilarVariationRequest } from '../../../shared/types';
 
 function formatExamTime(secs: number): string {
   const h = Math.floor(secs / 3600);
@@ -54,6 +55,7 @@ export function RtuExamEngine() {
   const [answerPdfPath, setAnswerPdfPath] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluationResult, setEvaluationResult] = useState<RtuEvaluationResult | null>(null);
+  const [variationReq, setVariationReq] = useState<SimilarVariationRequest | null>(null);
 
   useEffect(() => {
     if (!timerActive || timerPaused) return;
@@ -592,9 +594,28 @@ export function RtuExamEngine() {
                           )}
                         </div>
                       </div>
-                      <span className="rounded bg-[var(--color-panel2)] px-2 py-0.5 text-xs font-semibold text-[var(--color-muted)] shrink-0">
-                        {q.marks} Marks
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVariationReq({
+                              examType: 'RTU',
+                              sourceKind: 'pyq',
+                              subjectId: activePaperRecord?.subject_id ?? selectedSubjectId,
+                              subjectName: subjects.find(s => s.id === (activePaperRecord?.subject_id ?? selectedSubjectId))?.name,
+                              questionText: q.text || '',
+                              solutionText: q.solution || null,
+                            })
+                          }
+                          className="btn btn-xs btn-ghost gap-1"
+                          title="Generate & solve a fresh numerical variation of this question"
+                        >
+                          <RefreshCw size={11} /> Similar
+                        </button>
+                        <span className="rounded bg-[var(--color-panel2)] px-2 py-0.5 text-xs font-semibold text-[var(--color-muted)] shrink-0">
+                          {q.marks} Marks
+                        </span>
+                      </div>
                     </div>
 
                     {showSolutions && q.solution && (
@@ -798,6 +819,13 @@ export function RtuExamEngine() {
             )}
           </div>
         </Modal>
+      )}
+
+      {variationReq && (
+        <SimilarVariationModal
+          request={variationReq}
+          onClose={() => setVariationReq(null)}
+        />
       )}
     </div>
   );

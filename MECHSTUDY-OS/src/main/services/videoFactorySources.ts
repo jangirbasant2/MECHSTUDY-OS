@@ -210,12 +210,17 @@ export async function splitPdfForNotebookLm(
       `doc_${source.documentId}`,
     ).slice(0, 40);
 
-    let srcDoc: PDFDocument;
+    let srcDoc: PDFDocument | null = null;
+    let totalPages = 0;
     try {
       srcDoc = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
-    } catch {
-      // Fallback: copy unreadable/encrypted PDF directly if within size limits
-      if (rawBytes.length <= maxBytes) {
+      totalPages = srcDoc.getPageCount();
+    } catch (loadErr) {
+      console.warn(
+        `[videoFactorySources] pdf-lib inspect failed on "${source.filename}" (${loadErr instanceof Error ? loadErr.message : String(loadErr)}); using single-file fallback.`,
+      );
+      // Fallback: copy unreadable/corrupted-xref/encrypted PDF directly if within NotebookLM size cap
+      if (rawBytes.length <= NOTEBOOKLM_LIMITS.maxNotebookLmHardBytes) {
         const chunkFilename = `${String(chunks.length + 1).padStart(2, '0')}_${baseLabel}.pdf`;
         const chunkPath = join(outDir, chunkFilename);
         await copyFile(source.path, chunkPath);
@@ -236,8 +241,7 @@ export async function splitPdfForNotebookLm(
       continue;
     }
 
-    const totalPages = srcDoc.getPageCount();
-    if (totalPages === 0) continue;
+    if (!srcDoc || totalPages === 0) continue;
 
     // Fast path: already safely within NotebookLM page and byte caps
     if (totalPages <= maxPages && rawBytes.length <= maxBytes) {
